@@ -45,6 +45,24 @@ var defaultConfig = Config{
 	Packages:       []string{"numpy", "pandas", "scikit-learn", "matplotlib", "scipy"},
 }
 
+type pkgOption struct {
+	name string
+	desc string
+}
+
+var availablePackages = []pkgOption{
+	{"numpy", "numerical computing"},
+	{"pandas", "data analysis & tables"},
+	{"scikit-learn", "machine learning"},
+	{"matplotlib", "plotting & charts"},
+	{"scipy", "scientific computing"},
+	{"biopython", "bioinformatics"},
+	{"pysam", "BAM/VCF/FASTA handling"},
+	{"seaborn", "statistical visualization"},
+	{"statsmodels", "statistical models"},
+	{"requests", "HTTP requests"},
+}
+
 func configPath() string {
 	exe, _ := os.Executable()
 	return filepath.Join(filepath.Dir(exe), ".pythro.yaml")
@@ -435,11 +453,13 @@ type model struct {
 	setupPkgs    string
 	setupErr     string
 	setupOutput  string
-	inputs       []textinput.Model
-	focusIdx     int
-	healthPython string
-	healthPkgs   string
-	healthErr    string
+	inputs         []textinput.Model
+	focusIdx       int
+	healthPython   string
+	healthPkgs     string
+	healthErr      string
+	pkgCursor      int
+	pkgSelected    []bool
 }
 
 type scriptResult struct {
@@ -478,26 +498,31 @@ func main() {
 	s.Spinner = spinner.Dot
 	s.Style = lipgloss.NewStyle().Foreground(custard)
 
+	// Initialize package selection from config
+	pkgSelected := make([]bool, len(availablePackages))
+	for i, pkg := range availablePackages {
+		for _, p := range cfg.Packages {
+			if pkg.name == p {
+				pkgSelected[i] = true
+				break
+			}
+		}
+	}
+
 	ti := textinput.New()
-	ti.Placeholder = "numpy pandas scikit-learn matplotlib scipy"
-	ti.SetValue(strings.Join(cfg.Packages, " "))
+	ti.Placeholder = cfg.ScriptDir
+	ti.SetValue(cfg.ScriptDir)
 	ti.CharLimit = 200
 	ti.Width = 50
 
-	ti2 := textinput.New()
-	ti2.Placeholder = cfg.ScriptDir
-	ti2.SetValue(cfg.ScriptDir)
-	ti2.CharLimit = 200
-	ti2.Width = 50
-
 	m := model{
-		cfg:        cfg,
-		scripts:    scripts,
-		spinner:    s,
-		view:       startView,
-		setupVenv:  ".",
-		setupPkgs:  strings.Join(cfg.Packages, " "),
-		inputs:     []textinput.Model{ti, ti2},
+		cfg:         cfg,
+		scripts:     scripts,
+		spinner:     s,
+		view:        startView,
+		setupVenv:   ".",
+		inputs:      []textinput.Model{ti},
+		pkgSelected: pkgSelected,
 	}
 
 	p := tea.NewProgram(m, tea.WithAltScreen())
@@ -632,6 +657,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.cursor = 0
 			case modeInfo:
 				m.view = modeScripts
+			case modeSetup:
+				m.view = modeScripts
+				m.cursor = 0
+				m.setupStep = 0
+				m.setupErr = ""
+				m.setupOutput = ""
 			}
 
 		case "e":
@@ -645,22 +676,30 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.view == modeScripts {
 				m.view = modeSetup
 				m.setupStep = 0
+				m.setupErr = ""
+				m.setupOutput = ""
+
+				// Initialize package selection from current config
+				m.pkgSelected = make([]bool, len(availablePackages))
+				for i, pkg := range availablePackages {
+					for _, p := range m.cfg.Packages {
+						if pkg.name == p {
+							m.pkgSelected[i] = true
+							break
+						}
+					}
+				}
+				m.pkgCursor = 0
+
+				// Script dir input
 				ti := textinput.New()
-				ti.Placeholder = strings.Join(defaultConfig.Packages, " ")
-				ti.SetValue(strings.Join(m.cfg.Packages, " "))
+				ti.Placeholder = "./scripts"
+				ti.SetValue(m.cfg.ScriptDir)
 				ti.CharLimit = 200
 				ti.Width = 50
-				ti.Focus()
-
-				ti2 := textinput.New()
-				ti2.Placeholder = "./scripts"
-				ti2.SetValue(m.cfg.ScriptDir)
-				ti2.CharLimit = 200
-				ti2.Width = 50
-
-				m.inputs = []textinput.Model{ti, ti2}
+				m.inputs = []textinput.Model{ti}
 				m.focusIdx = 0
-				return m, textinput.Blink
+				return m, nil
 			}
 
 		case "i":
@@ -672,20 +711,29 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "tab", "shift+tab":
 			if m.view == modeSetup {
-				if msg.String() == "tab" {
-					m.focusIdx = (m.focusIdx + 1) % len(m.inputs)
-				} else {
-					m.focusIdx = (m.focusIdx - 1 + len(m.inputs)) % len(m.inputs)
+				if m.setupStep == 1 {
+					// Tab from package selection to script dir
+					m.setupStep = 2
+					for i := range m.inputs {
+						m.inputs[i].Focus()
+					}
+					return m, textinput.Blink
+				} else if m.setupStep == 2 {
+					// Tab from script dir back to package selection
+					m.setupStep = 1
+					for i := range m.inputs {
+						m.inputs[i].Blur()
+					}
+					return m, nil
 				}
-				for i := range m.inputs {
-					m.inputs[i].Blur()
-				}
-				m.inputs[m.focusIdx].Focus()
-				return m, textinput.Blink
 			}
 
 		case "up", "k":
-			if m.cursor > 0 {
+			if m.view == modeSetup && m.setupStep == 1 {
+				if m.pkgCursor > 0 {
+					m.pkgCursor--
+				}
+			} else if m.cursor > 0 {
 				m.cursor--
 			}
 			if m.view == modePastRun && m.ready {
@@ -694,6 +742,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "down", "j":
 			switch m.view {
+			case modeSetup:
+				if m.setupStep == 1 {
+					if m.pkgCursor < len(availablePackages)-1 {
+						m.pkgCursor++
+					}
+				}
 			case modeScripts:
 				if m.cursor < len(m.scripts)-1 {
 					m.cursor++
@@ -711,7 +765,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	// Update text inputs in setup mode
-	if m.view == modeSetup {
+	if m.view == modeSetup && m.setupStep == 2 {
 		cmds := make([]tea.Cmd, len(m.inputs))
 		for i := range m.inputs {
 			var cmd tea.Cmd
@@ -732,7 +786,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	// Setup done
 	if _, ok := msg.(setupDoneMsg); ok {
-		m.setupStep = 3
+		m.setupStep = 4
 		m.cfg.VenvPy = venvPython(".")
 		return m, nil
 	}
@@ -744,7 +798,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setupErr = result.err.Error()
 			m.setupStep = 0
 		} else {
-			m.setupStep = 3
+			m.setupStep = 4
 			m.cfg.VenvPy = venvPython(".")
 		}
 		return m, nil
@@ -790,19 +844,36 @@ func (m model) handleSetupEnter(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.setupPython = pyVer
 		m.setupStep = 1
+		m.pkgCursor = 0
 		return m, nil
 
-	case 1: // Confirm packages + script dir
-		m.cfg.Packages = strings.Fields(m.inputs[0].Value())
-		m.cfg.ScriptDir = m.inputs[1].Value()
+	case 1: // Package selection - toggle checkbox
+		if m.pkgCursor < len(m.pkgSelected) {
+			m.pkgSelected[m.pkgCursor] = !m.pkgSelected[m.pkgCursor]
+		}
+		return m, nil
+
+	case 2: // Script dir - confirm and install
+		m.cfg.ScriptDir = m.inputs[0].Value()
 		if m.cfg.ScriptDir == "" {
 			m.cfg.ScriptDir = defaultConfig.ScriptDir
 		}
+		// Build selected packages list
+		var pkgs []string
+		for i, sel := range m.pkgSelected {
+			if sel {
+				pkgs = append(pkgs, availablePackages[i].name)
+			}
+		}
+		if len(pkgs) == 0 {
+			pkgs = []string{"pip"}
+		}
+		m.cfg.Packages = pkgs
 		m.cfg.VenvPy = venvPython(".")
-		m.setupStep = 2
+		m.setupStep = 3
 		return m, m.doSetup()
 
-	case 2: // Setup done
+	case 4: // Setup done
 		// Save config
 		m.cfg.OutputDir = defaultConfig.OutputDir
 		m.cfg.RunLogDir = defaultConfig.RunLogDir
@@ -1023,43 +1094,58 @@ func (m model) View() string {
 				sb.WriteString("  https://www.python.org/downloads/\n")
 			} else {
 				sb.WriteString(fmt.Sprintf("  %s python found: %s\n\n", okStyle.Render("✓"), normalStyle.Render(m.setupPython)))
-				sb.WriteString("  press enter to continue.\n")
+				sb.WriteString("  " + hintStyle.Render("[enter: continue]  [esc: back]") + "\n")
 			}
 
-		case 1: // Packages + script dir
-			sb.WriteString("  step 2: configure environment\n\n")
-			sb.WriteString("  " + dimStyle.Render("packages to install (space-separated):") + "\n")
+		case 1: // Package selection
+			sb.WriteString("  step 2: select packages\n\n")
+			for i, pkg := range availablePackages {
+				cursor := " "
+				if i == m.pkgCursor {
+					cursor = custardBold.Render("▸")
+				}
+				box := "[ ]"
+				if m.pkgSelected[i] {
+					box = okStyle.Render("[x]")
+				}
+				sb.WriteString(fmt.Sprintf("  %s %s %s  %s\n", cursor, box, normalStyle.Render(pkg.name), dimStyle.Render(pkg.desc)))
+			}
+			sb.WriteString("\n  " + hintStyle.Render("[↑/↓: navigate]  [enter: toggle]  [tab: next]") + "\n")
+
+		case 2: // Script dir
+			sb.WriteString("  step 3: script directory\n\n")
+			sb.WriteString("  " + dimStyle.Render("where to find your .py scripts:") + "\n")
 			sb.WriteString("  " + m.inputs[0].View() + "\n\n")
-			sb.WriteString("  " + dimStyle.Render("script directory:") + "\n")
-			sb.WriteString("  " + m.inputs[1].View() + "\n\n")
-			sb.WriteString("  " + hintStyle.Render("[tab: switch field]  [enter: install]") + "\n")
+			sb.WriteString("  " + hintStyle.Render("[tab: back]  [enter: install]") + "\n")
 
-	case 2: // Installing
-		sb.WriteString("  step 3: installing packages\n\n")
-		if m.setupOutput != "" {
-			sb.WriteString("  ┌─── install output ───────────────────────────┐\n")
-			lines := strings.Split(m.setupOutput, "\n")
-			for _, line := range lines {
-				if line == "" {
-					continue
+		case 3: // Installing
+			sb.WriteString("  step 4: installing packages\n\n")
+			if m.setupOutput != "" {
+				sb.WriteString("  ┌─── install output ───────────────────────────┐\n")
+				lines := strings.Split(m.setupOutput, "\n")
+				for _, line := range lines {
+					if line == "" {
+						continue
+					}
+					if len(line) > 44 {
+						line = line[:41] + "..."
+					}
+					sb.WriteString(fmt.Sprintf("  │ %s\n", normalStyle.Render(line)))
 				}
-				if len(line) > 44 {
-					line = line[:41] + "..."
-				}
-				sb.WriteString(fmt.Sprintf("  │ %s\n", normalStyle.Render(line)))
+				sb.WriteString("  └─────────────────────────────────────────────┘\n\n")
+			} else {
+				sb.WriteString(fmt.Sprintf("  %s creating virtual environment...\n", m.spinner.View()))
+				sb.WriteString(fmt.Sprintf("  %s installing %s\n", m.spinner.View(), normalStyle.Render(strings.Join(m.cfg.Packages, ", "))))
+				sb.WriteString("\n  " + hintStyle.Render("this may take a minute...") + "\n")
 			}
-			sb.WriteString("  └─────────────────────────────────────────────┘\n\n")
-		} else {
-			sb.WriteString(fmt.Sprintf("  %s creating virtual environment...\n", m.spinner.View()))
-			sb.WriteString(fmt.Sprintf("  %s installing %s\n", m.spinner.View(), normalStyle.Render(strings.Join(m.cfg.Packages, ", "))))
-			sb.WriteString("\n  " + hintStyle.Render("this may take a minute...") + "\n")
-		}
-		return sb.String()
+			return sb.String()
 
-		case 3: // Done
+		case 4: // Done
 			sb.WriteString(fmt.Sprintf("  %s setup complete!\n\n", okStyle.Render("✓")))
+			sb.WriteString(fmt.Sprintf("  installed: %s\n", normalStyle.Render(strings.Join(m.cfg.Packages, ", "))))
+			sb.WriteString(fmt.Sprintf("  scripts:   %s\n\n", normalStyle.Render(m.cfg.ScriptDir)))
 			sb.WriteString("  pythro is ready to use.\n\n")
-			sb.WriteString("  " + hintStyle.Render("press enter to continue") + "\n")
+			sb.WriteString("  " + hintStyle.Render("[enter: continue]") + "\n")
 		}
 		return sb.String()
 
