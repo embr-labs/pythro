@@ -5,6 +5,7 @@ A terminal-based Python script runner written for people who want a basic UI for
 Built with [Bubble Tea](https://github.com/charmbracelet/bubbletea) — compiles to a single binary with zero dependencies.
 
 > Written entirely by [Kimi 2.7](https://kimi.com) and [GLM-5.2](https://z.ai).
+> Human in the loop: [5ydau](https://github.com/5ydau).
 
 ## Installation
 
