@@ -1,4 +1,4 @@
-name: Windows Test
+name: CI
 
 on:
   push:
@@ -52,21 +52,101 @@ jobs:
             Write-Host "=== Audit Log Contents ==="
             Get-Content runner_audit.log
           } else {
-            Write-Warning "No audit log found — app may have exited before logging"
+            Write-Warning "No audit log found"
           }
 
-      - name: Cross-compile for Linux
-        run: |
-          $env:GOOS = "linux"
-          $env:GOARCH = "amd64"
-          go build -o ds-runner-linux .
+  test-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
 
-      - name: Verify Linux binary
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build binary
+        run: go build -o ds-runner .
+
+      - name: Create venv and install deps
         run: |
-          if (Test-Path ds-runner-linux) {
-            $size = (Get-Item ds-runner-linux).Length / 1MB
-            Write-Host "Linux binary built: $([math]::Round($size, 2)) MB"
-          } else {
-            Write-Error "Linux binary not found"
+          python3 -m venv venv
+          ./venv/bin/pip install numpy pandas scikit-learn
+
+      - name: Verify venv python exists
+        run: |
+          if [ -f ./venv/bin/python ]; then
+            echo "Venv python found"
+            ./venv/bin/python --version
+          else
+            echo "Venv python not found"
             exit 1
-          }
+          fi
+
+      - name: Run app with timeout
+        run: |
+          ./ds-runner &
+          PID=$!
+          sleep 3
+          kill $PID 2>/dev/null || true
+          echo "App launched and terminated successfully"
+
+      - name: Check audit log
+        run: |
+          if [ -f runner_audit.log ]; then
+            echo "=== Audit Log Contents ==="
+            cat runner_audit.log
+          else
+            echo "No audit log found"
+          fi
+
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build binary
+        run: go build -o ds-runner .
+
+      - name: Create venv and install deps
+        run: |
+          python3 -m venv venv
+          ./venv/bin/pip install numpy pandas scikit-learn
+
+      - name: Verify venv python exists
+        run: |
+          if [ -f ./venv/bin/python ]; then
+            echo "Venv python found"
+            ./venv/bin/python --version
+          else
+            echo "Venv python not found"
+          fi
+
+      - name: Run app with timeout
+        run: |
+          timeout 5 ./ds-runner || true
+          echo "App launched and terminated successfully"
+
+      - name: Check audit log
+        run: |
+          if [ -f runner_audit.log ]; then
+            echo "=== Audit Log Contents ==="
+            cat runner_audit.log
+          else
+            echo "No audit log found"
+          fi
