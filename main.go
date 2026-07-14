@@ -99,10 +99,11 @@ var (
 
 // ─── ASCII Art ─────────────────────────────────────────────────────────
 
-var logo = `
- ▄▀▄ ▄▀▄ ▄▀▄ ▄▀▄ ▄▀▄ ▄▀▄
- ▀▄█ █▀█ █▀█ █▀▄ █▀█ ▀▄█
-  ▀ ▀ ▀ ▀ ▀ ▀ ▀ ▀ ▀ ▀  ▀`
+var logo = `╔══════════════════════════════════════════════════╗
+║  ▄▄ ▄▄  ▄▄▄ ▄▄  ▄▄  ▄▄▄  ▄▄                   ║
+║  █▄ █▄█   █  █▄▄ █▄█   █  █▄▄                  ║
+║  ▀▀ ▀▀▀   ▀  ▀▀▀ ▀▀▀   ▀  ▀▀▀                  ║
+╚══════════════════════════════════════════════════╝`
 
 var pieIcon = `
     .-""""-.
@@ -125,6 +126,7 @@ const (
 	modeExplore
 	modePastRun
 	modePreflight
+	modeInfo
 )
 
 // ─── Script info ──────────────────────────────────────────────────────
@@ -625,6 +627,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case modeExplore:
 				m.view = modeScripts
 				m.cursor = 0
+			case modeInfo:
+				m.view = modeScripts
 			}
 
 		case "e":
@@ -632,6 +636,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.view = modeExplore
 				m.pastRuns = scanPastRuns(m.cfg.RunLogDir)
 				m.cursor = 0
+			}
+
+		case "i":
+			if m.view == modeScripts || m.view == modeIntro {
+				m.view = modeInfo
+			} else if m.view == modeInfo {
+				m.view = modeScripts
 			}
 
 		case "tab", "shift+tab":
@@ -1069,6 +1080,29 @@ func (m model) View() string {
 		sb.WriteString("\n" + hintStyle.Render("[↑/↓: select]  [enter: view log]  [esc: back]  [q: quit]") + "\n")
 		return sb.String()
 
+	// ── Info / Help ──
+	case modeInfo:
+		sb.WriteString("\n")
+		sb.WriteString(custardBold.Render(logo) + "\n")
+		sb.WriteString(fmt.Sprintf("  %s  %s\n\n", brandTag(), dimStyle.Render("v0.1")))
+		sb.WriteString(divider + "\n\n")
+		sb.WriteString(custardBold.Render("  keyboard shortcuts") + "\n\n")
+		sb.WriteString(fmt.Sprintf("  %-22s %s\n", normalStyle.Render("[↑/↓]"), dimStyle.Render("navigate scripts")))
+		sb.WriteString(fmt.Sprintf("  %-22s %s\n", normalStyle.Render("[enter]"), dimStyle.Render("select / run / confirm")))
+		sb.WriteString(fmt.Sprintf("  %-22s %s\n", normalStyle.Render("[e]"), dimStyle.Render("browse past runs")))
+		sb.WriteString(fmt.Sprintf("  %-22s %s\n", normalStyle.Render("[i]"), dimStyle.Render("show / hide this screen")))
+		sb.WriteString(fmt.Sprintf("  %-22s %s\n", normalStyle.Render("[tab]"), dimStyle.Render("switch field (setup wizard)")))
+		sb.WriteString(fmt.Sprintf("  %-22s %s\n", normalStyle.Render("[esc]"), dimStyle.Render("go back")))
+		sb.WriteString(fmt.Sprintf("  %-22s %s\n\n", normalStyle.Render("[q]"), dimStyle.Render("quit")))
+		sb.WriteString(divider + "\n\n")
+		sb.WriteString(custardBold.Render("  about") + "\n\n")
+		sb.WriteString(fmt.Sprintf("  %s\n", normalStyle.Render("pythro runs python scripts in a sandboxed")))
+		sb.WriteString(fmt.Sprintf("  %s\n", normalStyle.Render("venv — never touching system python.")))
+		sb.WriteString(fmt.Sprintf("  %s\n\n", normalStyle.Render("built for biologists who aren't data scientists.")))
+		sb.WriteString(fmt.Sprintf("  %s\n", dimStyle.Render("github.com/embr-labs/pythro")))
+		sb.WriteString("\n" + hintStyle.Render("  press [i] for info  •  any key to start") + "\n")
+		return sb.String()
+
 	// ── Script list ──
 	case modeScripts:
 		sb.WriteString(brandTag() + " ")
@@ -1087,7 +1121,7 @@ func (m model) View() string {
 				sb.WriteString(fmt.Sprintf("    %s\n", descStyle.Render(s.description)))
 			}
 		}
-		sb.WriteString("\n" + hintStyle.Render("[↑/↓: navigate]  [enter: run]  [e: past runs]  [q: quit]") + "\n")
+		sb.WriteString("\n" + hintStyle.Render("[↑/↓: navigate]  [enter: run]  [e: past runs]  [i: info]  [q: quit]") + "\n")
 		return sb.String()
 	}
 
