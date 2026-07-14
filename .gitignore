@@ -1,0 +1,15 @@
+# Binaries
+ds-runner
+ds-runner-linux
+runner.exe
+
+# Python venv
+venv/
+
+# Logs
+runner_audit.log
+
+# IDE
+.idea/
+.vscode/
+*.swp

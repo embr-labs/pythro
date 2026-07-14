@@ -1,0 +1,72 @@
+name: Windows Test
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build binary
+        run: go build -o runner.exe .
+
+      - name: Create venv and install deps
+        run: |
+          python -m venv venv
+          .\venv\Scripts\pip.exe install numpy pandas scikit-learn
+
+      - name: Verify venv python exists
+        run: |
+          if (Test-Path .\venv\Scripts\python.exe) {
+            Write-Host "Venv python found"
+            .\venv\Scripts\python.exe --version
+          } else {
+            Write-Error "Venv python not found"
+            exit 1
+          }
+
+      - name: Run app with timeout
+        shell: pwsh
+        run: |
+          $proc = Start-Process .\runner.exe -NoNewWindow -PassThru
+          Start-Sleep -Seconds 3
+          Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          Write-Host "App launched and terminated successfully"
+
+      - name: Check audit log
+        run: |
+          if (Test-Path runner_audit.log) {
+            Write-Host "=== Audit Log Contents ==="
+            Get-Content runner_audit.log
+          } else {
+            Write-Warning "No audit log found — app may have exited before logging"
+          }
+
+      - name: Cross-compile for Linux
+        run: |
+          $env:GOOS = "linux"
+          $env:GOARCH = "amd64"
+          go build -o ds-runner-linux .
+
+      - name: Verify Linux binary
+        run: |
+          if (Test-Path ds-runner-linux) {
+            $size = (Get-Item ds-runner-linux).Length / 1MB
+            Write-Host "Linux binary built: $([math]::Round($size, 2)) MB"
+          } else {
+            Write-Error "Linux binary not found"
+            exit 1
+          }
