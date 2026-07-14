@@ -9,28 +9,66 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
+	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"gopkg.in/yaml.v3"
 )
 
 // ─── Config ────────────────────────────────────────────────────────────
 
 type Config struct {
-	ScriptDir      string
-	VenvPy         string
-	LogFile        string
-	RunLogDir      string
-	MaxExecMinutes int
+	ScriptDir      string   `yaml:"script_dir"`
+	VenvPy         string   `yaml:"venv_path"`
+	LogFile        string   `yaml:"log_file"`
+	RunLogDir      string   `yaml:"run_log_dir"`
+	OutputDir      string   `yaml:"output_dir"`
+	MaxExecMinutes int      `yaml:"max_exec_minutes"`
+	Packages       []string `yaml:"packages"`
 }
 
-// ─── Colors — custard, cream & pie crust ───────────────────────────────
+var defaultConfig = Config{
+	ScriptDir:      "./scripts",
+	VenvPy:         "./venv/bin/python",
+	LogFile:        "./runner_audit.log",
+	RunLogDir:      "./logs",
+	OutputDir:      "./output",
+	MaxExecMinutes: 10,
+	Packages:       []string{"numpy", "pandas", "scikit-learn", "matplotlib", "scipy"},
+}
+
+func configPath() string {
+	exe, _ := os.Executable()
+	return filepath.Join(filepath.Dir(exe), ".pythro.yaml")
+}
+
+func loadConfig() Config {
+	cfg := defaultConfig
+	data, err := os.ReadFile(configPath())
+	if err != nil {
+		return cfg
+	}
+	_ = yaml.Unmarshal(data, &cfg)
+	return cfg
+}
+
+func saveConfig(cfg Config) error {
+	data, err := yaml.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(configPath(), data, 0644)
+}
+
+// ─── Colors ────────────────────────────────────────────────────────────
 
 var (
 	custard  = lipgloss.Color("#F5D76E")
@@ -46,20 +84,20 @@ var (
 // ─── Styles ────────────────────────────────────────────────────────────
 
 var (
-	custardBold = lipgloss.NewStyle().Foreground(custard).Bold(true)
-	creamBold   = lipgloss.NewStyle().Foreground(cream).Bold(true)
-	goldenBold  = lipgloss.NewStyle().Foreground(golden).Bold(true)
+	custardBold   = lipgloss.NewStyle().Foreground(custard).Bold(true)
+	creamBold     = lipgloss.NewStyle().Foreground(cream).Bold(true)
+	goldenBold    = lipgloss.NewStyle().Foreground(golden).Bold(true)
 	selectedStyle = lipgloss.NewStyle().Foreground(custard).Bold(true)
-	normalStyle = lipgloss.NewStyle().Foreground(cream)
-	descStyle   = lipgloss.NewStyle().Foreground(dim)
-	errorStyle  = lipgloss.NewStyle().Foreground(errRed).Bold(true)
-	okStyle     = lipgloss.NewStyle().Foreground(greenOk).Bold(true)
-	dimStyle    = lipgloss.NewStyle().Foreground(dim).Italic(true)
-	hintStyle   = lipgloss.NewStyle().Foreground(dim)
-	divider     = lipgloss.NewStyle().Foreground(pieCrust).Render(strings.Repeat("─", 56))
+	normalStyle   = lipgloss.NewStyle().Foreground(cream)
+	descStyle     = lipgloss.NewStyle().Foreground(dim)
+	errorStyle    = lipgloss.NewStyle().Foreground(errRed).Bold(true)
+	okStyle       = lipgloss.NewStyle().Foreground(greenOk).Bold(true)
+	dimStyle      = lipgloss.NewStyle().Foreground(dim).Italic(true)
+	hintStyle     = lipgloss.NewStyle().Foreground(dim)
+	divider       = lipgloss.NewStyle().Foreground(pieCrust).Render(strings.Repeat("─", 56))
 )
 
-// ─── Font-art logo ─────────────────────────────────────────────────────
+// ─── ASCII Art ─────────────────────────────────────────────────────────
 
 var logo = `
  ▄▀▄ ▄▀▄ ▄▀▄ ▄▀▄ ▄▀▄ ▄▀▄
@@ -80,11 +118,13 @@ type viewMode int
 
 const (
 	modeIntro viewMode = iota
+	modeSetup
 	modeScripts
 	modeRunning
 	modeOutput
 	modeExplore
 	modePastRun
+	modePreflight
 )
 
 // ─── Script info ──────────────────────────────────────────────────────
@@ -94,6 +134,13 @@ type scriptInfo struct {
 	description string
 }
 
+// ─── Detected paths from script analysis ───────────────────────────────
+
+type detectedPath struct {
+	path string
+	kind string // "input" or "output"
+}
+
 // ─── Past run info ─────────────────────────────────────────────────────
 
 type pastRun struct {
@@ -101,122 +148,147 @@ type pastRun struct {
 	script   string
 	status   string
 	time     string
-	duration string
 }
 
-// ─── Venv helper ───────────────────────────────────────────────────────
+// ─── Script path scanner (regex-based) ─────────────────────────────────
 
-func venvPython(baseDir string) string {
-	if runtime.GOOS == "windows" {
-		return filepath.Join(baseDir, "venv", "Scripts", "python.exe")
-	}
-	return filepath.Join(baseDir, "venv", "bin", "python")
+var pathPatterns = []*regexp.Regexp{
+	// open("path") or open('path')
+	regexp.MustCompile(`open\(\s*["']([^"']+)["']`),
+	// pd.read_csv("path"), read_excel, etc.
+	regexp.MustCompile(`(?:read_csv|read_excel|read_table|read_fasta|read_bam)\(\s*["']([^"']+)["']`),
+	// .write("path") or to_csv, to_excel
+	regexp.MustCompile(`(?:to_csv|to_excel|to_json|to_parquet)\(\s*["']([^"']+)["']`),
+	// Hardcoded file paths with known extensions
+	regexp.MustCompile(`["']([^\s"']*\.(?:csv|tsv|fasta|fa|fastq|fq|bam|sam|vcf|bed|gff|gtf|json|xlsx|txt|pkl|parquet|h5|hdf5))["']`),
+	// argparse add_argument with type=file patterns
+	regexp.MustCompile(`add_argument\(\s*["']([^"']+)["']`),
+	// sys.argv[n] references
+	regexp.MustCompile(`sys\.argv\[(\d+)\]`),
 }
 
-// ─── Model ─────────────────────────────────────────────────────────────
-
-type model struct {
-	cfg        Config
-	scripts    []scriptInfo
-	pastRuns   []pastRun
-	cursor     int
-	chosen     string
-	output     string
-	logFile    string
-	err        error
-	spinner    spinner.Model
-	viewport   viewport.Model
-	quitting   bool
-	width      int
-	height     int
-	ready      bool
-	view       viewMode
-	prevView   viewMode
+var inputExtensions = map[string]bool{
+	".csv": true, ".tsv": true, ".fasta": true, ".fa": true,
+	".fastq": true, ".fq": true, ".bam": true, ".sam": true,
+	".vcf": true, ".bed": true, ".gff": true, ".gtf": true,
+	".json": true, ".txt": true, ".h5": true, ".hdf5": true,
 }
 
-type scriptResult struct {
-	output  string
-	err     error
-	logFile string
+var outputExtensions = map[string]bool{
+	".csv": true, ".tsv": true, ".json": true, ".xlsx": true,
+	".pkl": true, ".parquet": true, ".txt": true, ".html": true,
+	".png": true, ".pdf": true, ".svg": true,
 }
 
-// ─── Main ──────────────────────────────────────────────────────────────
-
-func main() {
-	selfPath, _ := os.Executable()
-	selfDir := filepath.Dir(selfPath)
-
-	cfg := Config{
-		ScriptDir:      filepath.Join(selfDir, "scripts"),
-		VenvPy:         venvPython(selfDir),
-		LogFile:        filepath.Join(selfDir, "runner_audit.log"),
-		RunLogDir:      filepath.Join(selfDir, "logs"),
-		MaxExecMinutes: 10,
-	}
-
-	if err := verifyEnvironment(cfg); err != nil {
-		fmt.Printf("Environment init failed:\n%v\n", err)
-		os.Exit(1)
-	}
-
-	f, err := os.OpenFile(cfg.LogFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+func scanScriptPaths(scriptPath string) []detectedPath {
+	f, err := os.Open(scriptPath)
 	if err != nil {
-		fmt.Printf("Failed to open log file: %v\n", err)
-		os.Exit(1)
+		return nil
 	}
 	defer f.Close()
-	log.SetOutput(f)
-	log.Printf("--- pythro started at %s ---", time.Now().Format(time.RFC3339))
 
-	scripts, err := scanScriptsWithDescriptions(cfg.ScriptDir)
-	if err != nil {
-		fmt.Printf("Failed to scan scripts: %v\n", err)
-		os.Exit(1)
+	var paths []detectedPath
+	seen := map[string]bool{}
+
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := scanner.Text()
+		for _, re := range pathPatterns {
+			matches := re.FindAllStringSubmatch(line, -1)
+			for _, m := range matches {
+				if len(m) < 2 {
+					continue
+				}
+				p := m[1]
+				if p == "" || p == "w" || p == "r" || p == "rb" || p == "wb" {
+					continue
+				}
+				if seen[p] {
+					continue
+				}
+				seen[p] = true
+
+				kind := classifyPath(p)
+				paths = append(paths, detectedPath{path: p, kind: kind})
+			}
+		}
 	}
-
-	if len(scripts) == 0 {
-		fmt.Printf("No .py scripts found in '%s'. Add scripts and re-run.\n", cfg.ScriptDir)
-		os.Exit(0)
-	}
-
-	s := spinner.New()
-	s.Spinner = spinner.Dot
-	s.Style = lipgloss.NewStyle().Foreground(custard)
-
-	m := model{
-		cfg:     cfg,
-		scripts: scripts,
-		spinner: s,
-		view:    modeIntro,
-	}
-
-	p := tea.NewProgram(m, tea.WithAltScreen())
-	if _, err := p.Run(); err != nil {
-		fmt.Printf("TUI error: %v\n", err)
-		os.Exit(1)
-	}
+	return paths
 }
 
-// ─── Environment checks ───────────────────────────────────────────────
-
-func verifyEnvironment(cfg Config) error {
-	if err := os.MkdirAll(cfg.ScriptDir, 0755); err != nil {
-		return fmt.Errorf("cannot create script dir: %w", err)
+func classifyPath(p string) string {
+	ext := strings.ToLower(filepath.Ext(p))
+	if outputExtensions[ext] {
+		return "output"
 	}
-	if err := os.MkdirAll(cfg.RunLogDir, 0755); err != nil {
-		return fmt.Errorf("cannot create log dir: %w", err)
+	if inputExtensions[ext] {
+		return "input"
 	}
-	info, err := os.Stat(cfg.VenvPy)
-	if err != nil {
-		return fmt.Errorf("python venv not found at %s — run setup first", cfg.VenvPy)
+	// Heuristic: paths with "output", "result", "save", "write" → output
+	lower := strings.ToLower(p)
+	if strings.Contains(lower, "output") || strings.Contains(lower, "result") ||
+		strings.Contains(lower, "save") || strings.Contains(lower, "write") {
+		return "output"
 	}
-	if info.Mode()&0111 == 0 {
-		return fmt.Errorf("python binary at %s is not executable", cfg.VenvPy)
-	}
-	return nil
+	return "input"
 }
 
-// ─── Script scanning + description parsing ────────────────────────────
+// ─── Past run scanning ────────────────────────────────────────────────
+
+func scanPastRuns(dir string) []pastRun {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var runs []pastRun
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".log") {
+			continue
+		}
+		r := parseRunLog(filepath.Join(dir, e.Name()), e.Name())
+		runs = append(runs, r)
+	}
+	sort.Slice(runs, func(i, j int) bool {
+		return runs[i].time > runs[j].time
+	})
+	return runs
+}
+
+func parseRunLog(path, fileName string) pastRun {
+	r := pastRun{fileName: fileName}
+	f, err := os.Open(path)
+	if err != nil {
+		return r
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.HasPrefix(line, "script:") {
+			r.script = strings.TrimSpace(strings.TrimPrefix(line, "script:"))
+		} else if strings.HasPrefix(line, "started:") {
+			r.time = strings.TrimSpace(strings.TrimPrefix(line, "started:"))
+		} else if strings.HasPrefix(line, "status:") {
+			status := strings.TrimSpace(strings.TrimPrefix(line, "status:"))
+			if strings.HasPrefix(status, "OK") {
+				r.status = "OK"
+			} else {
+				r.status = "FAIL"
+			}
+		}
+	}
+	return r
+}
+
+func readLogFile(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "Could not read log file."
+	}
+	return string(data)
+}
+
+// ─── Description parser ────────────────────────────────────────────────
 
 func scanScriptsWithDescriptions(dir string) ([]scriptInfo, error) {
 	entries, err := os.ReadDir(dir)
@@ -239,12 +311,10 @@ func parseDescription(path string) string {
 		return ""
 	}
 	defer f.Close()
-
 	scanner := bufio.NewScanner(f)
 	inDocstring := false
 	var docType string
 	var lines []string
-
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if !inDocstring && len(lines) == 0 {
@@ -285,7 +355,6 @@ func parseDescription(path string) string {
 		}
 		break
 	}
-
 	if len(lines) > 0 {
 		desc := strings.Join(lines, " ")
 		for strings.Contains(desc, "  ") {
@@ -296,146 +365,148 @@ func parseDescription(path string) string {
 	return ""
 }
 
-// ─── Past run scanning ────────────────────────────────────────────────
+// ─── Venv helper ───────────────────────────────────────────────────────
 
-func scanPastRuns(dir string) []pastRun {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
+func venvPython(baseDir string) string {
+	if runtime.GOOS == "windows" {
+		return filepath.Join(baseDir, "venv", "Scripts", "python.exe")
 	}
-
-	var runs []pastRun
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".log") {
-			continue
-		}
-		r := parseRunLog(filepath.Join(dir, e.Name()), e.Name())
-		runs = append(runs, r)
-	}
-
-	sort.Slice(runs, func(i, j int) bool {
-		return runs[i].time > runs[j].time
-	})
-
-	return runs
+	return filepath.Join(baseDir, "venv", "bin", "python")
 }
 
-func parseRunLog(path, fileName string) pastRun {
-	r := pastRun{fileName: fileName}
-	f, err := os.Open(path)
-	if err != nil {
-		return r
-	}
-	defer f.Close()
+// ─── Setup wizard helpers ──────────────────────────────────────────────
 
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if strings.HasPrefix(line, "script:") {
-			r.script = strings.TrimSpace(strings.TrimPrefix(line, "script:"))
-		} else if strings.HasPrefix(line, "started:") {
-			r.time = strings.TrimSpace(strings.TrimPrefix(line, "started:"))
-		} else if strings.HasPrefix(line, "status:") {
-			status := strings.TrimSpace(strings.TrimPrefix(line, "status:"))
-			if strings.HasPrefix(status, "OK") {
-				r.status = "OK"
-			} else {
-				r.status = "FAIL"
-			}
+func checkPython() (string, error) {
+	for _, cmd := range []string{"python3", "python"} {
+		out, err := exec.Command(cmd, "--version").CombinedOutput()
+		if err == nil {
+			version := strings.TrimSpace(string(out))
+			return version, nil
 		}
 	}
-	return r
+	return "", fmt.Errorf("python not found in PATH")
 }
 
-func readLogFile(path string) string {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "Could not read log file."
-	}
-	return string(data)
+func createVenv(pythonCmd, venvDir string) error {
+	cmd := exec.Command(pythonCmd, "-m", "venv", venvDir)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
 }
 
-// ─── Script execution ─────────────────────────────────────────────────
+func installPackages(pipPath string, packages []string) error {
+	args := append([]string{"install", "--upgrade", "pip"}, packages...)
+	cmd := exec.Command(pipPath, args...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}
 
-func runPythonScript(cfg Config, script string) tea.Cmd {
-	return func() tea.Msg {
-		scriptPath := filepath.Clean(filepath.Join(cfg.ScriptDir, script))
-		if !strings.HasPrefix(scriptPath, filepath.Clean(cfg.ScriptDir)+string(os.PathSeparator)) &&
-			scriptPath != filepath.Clean(cfg.ScriptDir) {
-			err := fmt.Errorf("path traversal blocked: %s", script)
-			log.Printf("SECURITY: %v", err)
-			return scriptResult{err: err}
-		}
+func pipPath(venvDir string) string {
+	if runtime.GOOS == "windows" {
+		return filepath.Join(venvDir, "Scripts", "pip.exe")
+	}
+	return filepath.Join(venvDir, "bin", "pip")
+}
 
-		timestamp := time.Now().Format("20060102_150405")
-		logName := fmt.Sprintf("%s_%s.log", strings.TrimSuffix(script, ".py"), timestamp)
-		logPath := filepath.Join(cfg.RunLogDir, logName)
+// ─── Model ─────────────────────────────────────────────────────────────
 
-		logFile, err := os.Create(logPath)
-		if err != nil {
-			return scriptResult{err: fmt.Errorf("cannot create run log: %w", err)}
-		}
-		defer logFile.Close()
+type model struct {
+	cfg         Config
+	scripts     []scriptInfo
+	pastRuns    []pastRun
+	cursor      int
+	chosen      string
+	output      string
+	logFile     string
+	err         error
+	spinner     spinner.Model
+	viewport    viewport.Model
+	quitting    bool
+	width       int
+	height      int
+	ready       bool
+	view        viewMode
+	prevView    viewMode
+	detected    []detectedPath
+	setupStep   int
+	setupPython string
+	setupVenv   string
+	setupPkgs   string
+	setupErr    string
+	inputs      []textinput.Model
+	focusIdx    int
+}
 
-		fmt.Fprintf(logFile, "script:  %s\n", script)
-		fmt.Fprintf(logFile, "env:     %s\n", cfg.VenvPy)
-		fmt.Fprintf(logFile, "started: %s\n", time.Now().Format(time.RFC3339))
-		fmt.Fprintf(logFile, "%s\n\n", strings.Repeat("─", 50))
+type scriptResult struct {
+	output  string
+	err     error
+	logFile string
+}
 
-		log.Printf("EXEC: %s via %s", scriptPath, cfg.VenvPy)
+// ─── Main ──────────────────────────────────────────────────────────────
 
-		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.MaxExecMinutes)*time.Minute)
-		defer cancel()
+func main() {
+	cfg := loadConfig()
+	cfg.VenvPy = venvPython(".")
 
-		cmd := exec.CommandContext(ctx, cfg.VenvPy, scriptPath)
-		stdoutPipe, err := cmd.StdoutPipe()
-		if err != nil {
-			return scriptResult{err: fmt.Errorf("stdout pipe: %w", err)}
-		}
-		stderrPipe, err := cmd.StderrPipe()
-		if err != nil {
-			return scriptResult{err: fmt.Errorf("stderr pipe: %w", err)}
-		}
-		if err := cmd.Start(); err != nil {
-			log.Printf("ERROR starting %s: %v", script, err)
-			return scriptResult{err: fmt.Errorf("start failed: %w", err)}
-		}
+	// Auto-create directories
+	os.MkdirAll(cfg.ScriptDir, 0755)
+	os.MkdirAll(cfg.RunLogDir, 0755)
+	os.MkdirAll(cfg.OutputDir, 0755)
 
-		outBytes, _ := io.ReadAll(stdoutPipe)
-		errBytes, _ := io.ReadAll(stderrPipe)
-		waitErr := cmd.Wait()
+	// Check if venv exists — if not, start setup wizard
+	startView := modeIntro
+	if _, err := os.Stat(cfg.VenvPy); err != nil {
+		startView = modeSetup
+	}
 
-		combined := string(outBytes)
-		if len(errBytes) > 0 {
-			if combined != "" {
-				combined += "\n"
-			}
-			combined += string(errBytes)
-		}
+	f, err := os.OpenFile(cfg.LogFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err == nil {
+		defer f.Close()
+		log.SetOutput(f)
+		log.Printf("--- pythro started at %s ---", time.Now().Format(time.RFC3339))
+	}
 
-		fmt.Fprintf(logFile, "%s\n", combined)
-		fmt.Fprintf(logFile, "\n%s\n", strings.Repeat("─", 50))
-		if waitErr != nil {
-			fmt.Fprintf(logFile, "status:  FAILED — %v\n", waitErr)
-		} else {
-			fmt.Fprintf(logFile, "status:  OK\n")
-		}
-		fmt.Fprintf(logFile, "ended:   %s\n", time.Now().Format(time.RFC3339))
+	scripts, _ := scanScriptsWithDescriptions(cfg.ScriptDir)
 
-		if waitErr != nil {
-			log.Printf("FAIL: %s — %v", script, waitErr)
-			return scriptResult{err: fmt.Errorf("exit error: %w", waitErr), output: combined, logFile: logPath}
-		}
+	s := spinner.New()
+	s.Spinner = spinner.Dot
+	s.Style = lipgloss.NewStyle().Foreground(custard)
 
-		log.Printf("OK: %s completed", script)
-		return scriptResult{output: combined, logFile: logPath}
+	ti := textinput.New()
+	ti.Placeholder = "numpy pandas scikit-learn matplotlib scipy"
+	ti.SetValue(strings.Join(cfg.Packages, " "))
+	ti.CharLimit = 200
+	ti.Width = 50
+
+	ti2 := textinput.New()
+	ti2.Placeholder = cfg.ScriptDir
+	ti2.SetValue(cfg.ScriptDir)
+	ti2.CharLimit = 200
+	ti2.Width = 50
+
+	m := model{
+		cfg:        cfg,
+		scripts:    scripts,
+		spinner:    s,
+		view:       startView,
+		setupVenv:  ".",
+		setupPkgs:  strings.Join(cfg.Packages, " "),
+		inputs:     []textinput.Model{ti, ti2},
+	}
+
+	p := tea.NewProgram(m, tea.WithAltScreen())
+	if _, err := p.Run(); err != nil {
+		fmt.Printf("TUI error: %v\n", err)
+		os.Exit(1)
 	}
 }
 
 // ─── TUI ───────────────────────────────────────────────────────────────
 
 func (m model) Init() tea.Cmd {
-	return tea.Batch(m.spinner.Tick)
+	return tea.Batch(m.spinner.Tick, textinput.Blink)
 }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -444,12 +515,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		if !m.ready {
-			m.viewport = viewport.New(msg.Width, msg.Height-6)
+			m.viewport = viewport.New(msg.Width, msg.Height-8)
 			m.viewport.YPosition = 0
 			m.ready = true
 		} else {
 			m.viewport.Width = msg.Width
-			m.viewport.Height = msg.Height - 6
+			m.viewport.Height = msg.Height - 8
 		}
 		return m, nil
 
@@ -461,10 +532,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "q":
 			switch m.view {
-			case modeIntro:
-				m.quitting = true
-				return m, tea.Quit
-			case modeScripts, modeExplore:
+			case modeIntro, modeScripts, modeExplore:
 				m.quitting = true
 				return m, tea.Quit
 			case modeOutput:
@@ -476,6 +544,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case modePastRun:
 				m.view = modeExplore
 				m.cursor = 0
+			case modePreflight:
+				m.view = modeScripts
+				m.cursor = 0
 			default:
 				m.quitting = true
 				return m, tea.Quit
@@ -485,14 +556,42 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch m.view {
 			case modeIntro:
 				m.view = modeScripts
+
+			case modeSetup:
+				return m.handleSetupEnter(msg)
+
 			case modeScripts:
-				if m.cursor < len(m.scripts) {
-					m.view = modeRunning
+				if len(m.scripts) > 0 && m.cursor < len(m.scripts) {
 					m.chosen = m.scripts[m.cursor].name
-					m.output = ""
-					m.err = nil
-					return m, runPythonScript(m.cfg, m.chosen)
+					scriptPath := filepath.Join(m.cfg.ScriptDir, m.chosen)
+					m.detected = scanScriptPaths(scriptPath)
+
+					// Create output dir for this script
+					scriptName := strings.TrimSuffix(m.chosen, ".py")
+					outDir := filepath.Join(m.cfg.OutputDir, scriptName)
+					os.MkdirAll(outDir, 0755)
+
+					// Set output paths for detected outputs
+					for i := range m.detected {
+						if m.detected[i].kind == "output" {
+							orig := m.detected[i].path
+							base := filepath.Base(orig)
+							m.detected[i].path = filepath.Join(outDir, base)
+						}
+					}
+
+					if len(m.detected) > 0 {
+						m.view = modePreflight
+					} else {
+						m.view = modeRunning
+						return m, runPythonScript(m.cfg, m.chosen, nil)
+					}
 				}
+
+			case modePreflight:
+				m.view = modeRunning
+				return m, runPythonScript(m.cfg, m.chosen, m.detected)
+
 			case modeExplore:
 				if len(m.pastRuns) > 0 && m.cursor < len(m.pastRuns) {
 					m.prevView = modeExplore
@@ -505,6 +604,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.viewport.GotoTop()
 					}
 				}
+
 			case modePastRun:
 				m.view = modeExplore
 				m.cursor = 0
@@ -512,11 +612,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "esc":
 			switch m.view {
-			case modeOutput:
+			case modeOutput, modePreflight:
 				m.view = modeScripts
 				m.output = ""
 				m.chosen = ""
 				m.logFile = ""
+				m.detected = nil
 				m.cursor = 0
 			case modePastRun:
 				m.view = modeExplore
@@ -531,6 +632,20 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.view = modeExplore
 				m.pastRuns = scanPastRuns(m.cfg.RunLogDir)
 				m.cursor = 0
+			}
+
+		case "tab", "shift+tab":
+			if m.view == modeSetup {
+				if msg.String() == "tab" {
+					m.focusIdx = (m.focusIdx + 1) % len(m.inputs)
+				} else {
+					m.focusIdx = (m.focusIdx - 1 + len(m.inputs)) % len(m.inputs)
+				}
+				for i := range m.inputs {
+					m.inputs[i].Blur()
+				}
+				m.inputs[m.focusIdx].Focus()
+				return m, textinput.Blink
 			}
 
 		case "up", "k":
@@ -557,19 +672,42 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		}
+	}
 
-	case spinner.TickMsg:
-		if m.view == modeRunning {
+	// Update text inputs in setup mode
+	if m.view == modeSetup {
+		cmds := make([]tea.Cmd, len(m.inputs))
+		for i := range m.inputs {
+			var cmd tea.Cmd
+			m.inputs[i], cmd = m.inputs[i].Update(msg)
+			cmds[i] = cmd
+		}
+		return m, tea.Batch(cmds...)
+	}
+
+	// Spinner tick
+	if m.view == modeRunning {
+		if _, ok := msg.(spinner.TickMsg); ok {
 			var cmd tea.Cmd
 			m.spinner, cmd = m.spinner.Update(msg)
 			return m, cmd
 		}
+	}
 
-	case scriptResult:
+	// Setup done
+	if _, ok := msg.(setupDoneMsg); ok {
+		m.setupStep = 3
+		m.cfg.VenvPy = venvPython(".")
+		return m, nil
+	}
+
+	// Script result
+	if result, ok := msg.(scriptResult); ok {
 		m.view = modeOutput
-		m.output = msg.output
-		m.err = msg.err
-		m.logFile = msg.logFile
+		m.output = result.output
+		m.err = result.err
+		m.logFile = result.logFile
+		m.detected = nil
 		if m.ready {
 			m.viewport.SetContent(m.renderOutput())
 			m.viewport.GotoTop()
@@ -579,6 +717,148 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	return m, nil
 }
+
+// ─── Setup wizard logic ────────────────────────────────────────────────
+
+func (m model) handleSetupEnter(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch m.setupStep {
+	case 0: // Confirm Python
+		pyVer, err := checkPython()
+		if err != nil {
+			m.setupErr = err.Error()
+			return m, nil
+		}
+		m.setupPython = pyVer
+		m.setupStep = 1
+		return m, nil
+
+	case 1: // Confirm packages + script dir
+		m.cfg.Packages = strings.Fields(m.inputs[0].Value())
+		m.cfg.ScriptDir = m.inputs[1].Value()
+		if m.cfg.ScriptDir == "" {
+			m.cfg.ScriptDir = defaultConfig.ScriptDir
+		}
+		m.cfg.VenvPy = venvPython(".")
+		m.setupStep = 2
+		return m, m.doSetup()
+
+	case 2: // Setup done
+		// Save config
+		m.cfg.OutputDir = defaultConfig.OutputDir
+		m.cfg.RunLogDir = defaultConfig.RunLogDir
+		m.cfg.LogFile = defaultConfig.LogFile
+		m.cfg.MaxExecMinutes = defaultConfig.MaxExecMinutes
+		_ = saveConfig(m.cfg)
+
+		// Reload scripts
+		m.scripts, _ = scanScriptsWithDescriptions(m.cfg.ScriptDir)
+		m.view = modeScripts
+		m.cursor = 0
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m model) doSetup() tea.Cmd {
+	return func() tea.Msg {
+		venvDir := "."
+		pythonCmd := "python3"
+
+		// Create venv
+		if err := createVenv(pythonCmd, venvDir); err != nil {
+			return scriptResult{err: fmt.Errorf("venv creation failed: %w", err)}
+		}
+
+		// Install packages
+		if err := installPackages(pipPath(venvDir), m.cfg.Packages); err != nil {
+			return scriptResult{err: fmt.Errorf("package install failed: %w", err)}
+		}
+
+		return setupDoneMsg{}
+	}
+}
+
+type setupDoneMsg struct{}
+
+// ─── Script execution ─────────────────────────────────────────────────
+
+func runPythonScript(cfg Config, script string, detected []detectedPath) tea.Cmd {
+	return func() tea.Msg {
+		scriptPath := filepath.Clean(filepath.Join(cfg.ScriptDir, script))
+		if !strings.HasPrefix(scriptPath, filepath.Clean(cfg.ScriptDir)+string(os.PathSeparator)) &&
+			scriptPath != filepath.Clean(cfg.ScriptDir) {
+			return scriptResult{err: fmt.Errorf("path traversal blocked: %s", script)}
+		}
+
+		timestamp := time.Now().Format("20060102_150405")
+		logName := fmt.Sprintf("%s_%s.log", strings.TrimSuffix(script, ".py"), timestamp)
+		logPath := filepath.Join(cfg.RunLogDir, logName)
+
+		logFile, err := os.Create(logPath)
+		if err != nil {
+			return scriptResult{err: fmt.Errorf("cannot create run log: %w", err)}
+		}
+		defer logFile.Close()
+
+		fmt.Fprintf(logFile, "script:  %s\n", script)
+		fmt.Fprintf(logFile, "env:     %s\n", cfg.VenvPy)
+		fmt.Fprintf(logFile, "started: %s\n", time.Now().Format(time.RFC3339))
+		fmt.Fprintf(logFile, "%s\n\n", strings.Repeat("─", 50))
+
+		log.Printf("EXEC: %s via %s", scriptPath, cfg.VenvPy)
+
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.MaxExecMinutes)*time.Minute)
+		defer cancel()
+
+		cmd := exec.CommandContext(ctx, cfg.VenvPy, scriptPath)
+
+		// Inject PYTHRO_OUTPUT_DIR env var
+		cmd.Env = append(os.Environ(),
+			fmt.Sprintf("PYTHRO_OUTPUT_DIR=%s", filepath.Join(cfg.OutputDir, strings.TrimSuffix(script, ".py"))),
+			fmt.Sprintf("PYTHRO_SCRIPT_DIR=%s", cfg.ScriptDir),
+		)
+
+		stdoutPipe, err := cmd.StdoutPipe()
+		if err != nil {
+			return scriptResult{err: fmt.Errorf("stdout pipe: %w", err)}
+		}
+		stderrPipe, err := cmd.StderrPipe()
+		if err != nil {
+			return scriptResult{err: fmt.Errorf("stderr pipe: %w", err)}
+		}
+		if err := cmd.Start(); err != nil {
+			return scriptResult{err: fmt.Errorf("start failed: %w", err)}
+		}
+
+		outBytes, _ := io.ReadAll(stdoutPipe)
+		errBytes, _ := io.ReadAll(stderrPipe)
+		waitErr := cmd.Wait()
+
+		combined := string(outBytes)
+		if len(errBytes) > 0 {
+			if combined != "" {
+				combined += "\n"
+			}
+			combined += string(errBytes)
+		}
+
+		fmt.Fprintf(logFile, "%s\n", combined)
+		fmt.Fprintf(logFile, "\n%s\n", strings.Repeat("─", 50))
+		if waitErr != nil {
+			fmt.Fprintf(logFile, "status:  FAILED — %v\n", waitErr)
+		} else {
+			fmt.Fprintf(logFile, "status:  OK\n")
+		}
+		fmt.Fprintf(logFile, "ended:   %s\n", time.Now().Format(time.RFC3339))
+
+		if waitErr != nil {
+			return scriptResult{err: fmt.Errorf("exit error: %w", waitErr), output: combined, logFile: logPath}
+		}
+		return scriptResult{output: combined, logFile: logPath}
+	}
+}
+
+// ─── Output helpers ────────────────────────────────────────────────────
 
 func (m model) renderOutput() string {
 	var sb strings.Builder
@@ -592,14 +872,23 @@ func (m model) renderOutput() string {
 	return sb.String()
 }
 
-// ─── Hyperlinks (OSC 8) ───────────────────────────────────────────────
-
 func hyperLink(path, label string) string {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return label
 	}
 	return fmt.Sprintf("\033]8;;file://%s\033\\%s\033]8;;\033\\", abs, label)
+}
+
+// ─── Brand tag helper ─────────────────────────────────────────────────
+
+func brandTag() string {
+	return lipgloss.NewStyle().
+		Bold(true).
+		Foreground(dark).
+		Background(custard).
+		Padding(0, 1).
+		Render("pythro")
 }
 
 // ─── View ──────────────────────────────────────────────────────────────
@@ -610,15 +899,6 @@ func (m model) View() string {
 	}
 
 	var sb strings.Builder
-
-	brandTag := func() string {
-		return lipgloss.NewStyle().
-			Bold(true).
-			Foreground(dark).
-			Background(custard).
-			Padding(0, 1).
-			Render("pythro")
-	}
 
 	switch m.view {
 
@@ -640,6 +920,47 @@ func (m model) View() string {
 		sb.WriteString("\n" + hintStyle.Render("  press any key to start") + "\n")
 		return sb.String()
 
+	// ── Setup wizard ──
+	case modeSetup:
+		sb.WriteString("\n")
+		sb.WriteString(custardBold.Render(logo) + "\n")
+		sb.WriteString(fmt.Sprintf("  %s  %s\n\n", brandTag(), dimStyle.Render("first-time setup")))
+		sb.WriteString(divider + "\n\n")
+
+		switch m.setupStep {
+		case 0: // Python check
+			sb.WriteString("  step 1: checking python installation\n\n")
+			if m.setupErr != "" {
+				sb.WriteString(fmt.Sprintf("  %s %s\n\n", errorStyle.Render("✗"), m.setupErr))
+				sb.WriteString("  install python 3.9+ and try again.\n")
+				sb.WriteString("  https://www.python.org/downloads/\n")
+			} else {
+				sb.WriteString(fmt.Sprintf("  %s python found: %s\n\n", okStyle.Render("✓"), normalStyle.Render(m.setupPython)))
+				sb.WriteString("  press enter to continue.\n")
+			}
+
+		case 1: // Packages + script dir
+			sb.WriteString("  step 2: configure environment\n\n")
+			sb.WriteString("  " + dimStyle.Render("packages to install (space-separated):") + "\n")
+			sb.WriteString("  " + m.inputs[0].View() + "\n\n")
+			sb.WriteString("  " + dimStyle.Render("script directory:") + "\n")
+			sb.WriteString("  " + m.inputs[1].View() + "\n\n")
+			sb.WriteString("  " + hintStyle.Render("[tab: switch field]  [enter: install]") + "\n")
+
+		case 2: // Installing
+			sb.WriteString("  step 3: installing packages\n\n")
+			sb.WriteString(fmt.Sprintf("  %s creating virtual environment...\n", m.spinner.View()))
+			sb.WriteString(fmt.Sprintf("  %s installing %s\n", m.spinner.View(), normalStyle.Render(strings.Join(m.cfg.Packages, ", "))))
+			sb.WriteString("\n  " + hintStyle.Render("this may take a minute...") + "\n")
+			return sb.String()
+
+		case 3: // Done
+			sb.WriteString(fmt.Sprintf("  %s setup complete!\n\n", okStyle.Render("✓")))
+			sb.WriteString("  pythro is ready to use.\n\n")
+			sb.WriteString("  " + hintStyle.Render("press enter to continue") + "\n")
+		}
+		return sb.String()
+
 	// ── Running ──
 	case modeRunning:
 		sb.WriteString(brandTag() + "\n")
@@ -647,6 +968,29 @@ func (m model) View() string {
 		sb.WriteString(fmt.Sprintf("  %s Running %s ...\n",
 			m.spinner.View(), selectedStyle.Render(m.chosen)))
 		sb.WriteString("\n" + hintStyle.Render("  press 'q' to force quit") + "\n")
+		return sb.String()
+
+	// ── Preflight ──
+	case modePreflight:
+		sb.WriteString(brandTag() + " ")
+		sb.WriteString(dimStyle.Render("pre-flight check") + "\n")
+		sb.WriteString(divider + "\n\n")
+		sb.WriteString(custardBold.Render(fmt.Sprintf("  %s", m.chosen)) + "\n\n")
+
+		sb.WriteString("  detected file references:\n\n")
+		for _, dp := range m.detected {
+			icon := "→"
+			style := normalStyle
+			if dp.kind == "output" {
+				icon = "←"
+				style = custardBold
+			}
+			sb.WriteString(fmt.Sprintf("    %s %s %s\n", dimStyle.Render(icon), style.Render(dp.kind), normalStyle.Render(dp.path)))
+		}
+
+		sb.WriteString(fmt.Sprintf("\n  output dir: %s\n", normalStyle.Render(filepath.Join(m.cfg.OutputDir, strings.TrimSuffix(m.chosen, ".py")))))
+		sb.WriteString(fmt.Sprintf("  env var:    %s\n", normalStyle.Render("PYTHRO_OUTPUT_DIR")))
+		sb.WriteString("\n" + hintStyle.Render("[enter: run]  [esc: cancel]") + "\n")
 		return sb.String()
 
 	// ── Output ──
@@ -703,7 +1047,6 @@ func (m model) View() string {
 		sb.WriteString(brandTag() + " ")
 		sb.WriteString(dimStyle.Render("past runs") + "\n")
 		sb.WriteString(divider + "\n\n")
-
 		if len(m.pastRuns) == 0 {
 			sb.WriteString("  no past runs found.\n\n")
 			sb.WriteString("  run a script first, then come back here.\n")
@@ -720,11 +1063,7 @@ func (m model) View() string {
 					statusSt = errorStyle.Render(r.status)
 				}
 				sb.WriteString(fmt.Sprintf("%s%s  %s  %s\n",
-					prefix,
-					nameStyle.Render(r.script),
-					statusSt,
-					dimStyle.Render(r.time),
-				))
+					prefix, nameStyle.Render(r.script), statusSt, dimStyle.Render(r.time)))
 			}
 		}
 		sb.WriteString("\n" + hintStyle.Render("[↑/↓: select]  [enter: view log]  [esc: back]  [q: quit]") + "\n")
@@ -735,7 +1074,6 @@ func (m model) View() string {
 		sb.WriteString(brandTag() + " ")
 		sb.WriteString(dimStyle.Render("python runner for biologists") + "\n")
 		sb.WriteString(divider + "\n\n")
-
 		sb.WriteString(custardBold.Render("  choose a script:") + "\n\n")
 		for i, s := range m.scripts {
 			prefix := "  "
@@ -749,7 +1087,7 @@ func (m model) View() string {
 				sb.WriteString(fmt.Sprintf("    %s\n", descStyle.Render(s.description)))
 			}
 		}
-		sb.WriteString("\n" + hintStyle.Render("[↑/↓: navigate]  [enter: run]  [e: explore past runs]  [q: quit]") + "\n")
+		sb.WriteString("\n" + hintStyle.Render("[↑/↓: navigate]  [enter: run]  [e: past runs]  [q: quit]") + "\n")
 		return sb.String()
 	}
 

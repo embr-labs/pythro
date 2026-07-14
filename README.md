@@ -4,32 +4,79 @@ A terminal-based Python script runner built for biologists who aren't data scien
 
 Built with [Bubble Tea](https://github.com/charmbracelet/bubbletea) — compiles to a single binary with zero dependencies.
 
-## Quick Start
+## Installation
+
+### Prerequisites
+
+- **Go 1.22+** — [install guide](https://go.dev/doc/install)
+- **Python 3.9+** — [install guide](https://www.python.org/downloads/)
+
+### Quick Install
 
 ```bash
-# 1. Create the Python virtual environment (one time)
-make setup
-
-# 2. Run
-make run
+git clone https://github.com/embr-labs/pythro.git
+cd pythro
+make setup   # creates venv + installs packages (one time)
+make run     # build and launch
 ```
 
-Or manually:
+### Manual Install
 
 ```bash
-bash setup.sh
+git clone https://github.com/embr-labs/pythro.git
+cd pythro
+
+# Create Python environment
+python3 -m venv venv
+./venv/bin/pip install numpy pandas scikit-learn matplotlib scipy
+
+# Build and run
 go build -o ds-runner .
 ./ds-runner
 ```
 
+### First Run
+
+On first launch, pythro detects no virtual environment and opens a **setup wizard**:
+
+1. **Python check** — verifies python3 is available and shows version
+2. **Configure** — confirm packages to install and script directory
+3. **Install** — creates venv, installs packages, saves config to `.pythro.yaml`
+
+After setup, you're taken directly to the script browser.
+
+### Config File
+
+pythro saves settings to `.pythro.yaml`:
+
+```yaml
+script_dir: ./scripts
+venv_path: ./venv/bin/python
+log_file: ./runner_audit.log
+run_log_dir: ./logs
+output_dir: ./output
+max_exec_minutes: 10
+packages:
+  - numpy
+  - pandas
+  - scikit-learn
+  - matplotlib
+  - scipy
+```
+
+Edit this file to change defaults without re-running setup.
+
 ## What It Does
 
-pythro scans a `scripts/` directory for `.py` files and presents them in a clean terminal UI. Select a script, press enter, and it runs inside an isolated Python virtual environment. Every run is logged.
+pythro scans a `scripts/` directory for `.py` files and presents them in a clean terminal UI. Before running a script, it scans for file paths and shows a **pre-flight check** so you can confirm inputs/outputs.
 
 ### Features
 
+- **Setup wizard** — first-run guided configuration
 - **Splash screen** — branding + env overview on launch
 - **Script browser** — arrow-key navigation with auto-detected descriptions from docstrings
+- **Pre-flight check** — detects file paths in scripts before running, shows inputs/outputs
+- **Output management** — auto-creates `output/<script_name>/` and injects `PYTHRO_OUTPUT_DIR` env var
 - **Isolated execution** — runs via `venv/bin/python`, never system Python
 - **Per-run logs** — every execution saved to `logs/<script>_<timestamp>.log`
 - **Clickable hyperlinks** — log paths render as OSC 8 links in modern terminals
@@ -43,29 +90,11 @@ pythro scans a `scripts/` directory for `.py` files and presents them in a clean
 |-----|--------|
 | `↑` / `k` | Navigate up |
 | `↓` / `j` | Navigate down |
-| `enter` | Select / run |
+| `enter` | Select / run / confirm |
 | `e` | Explore past runs |
+| `tab` | Switch field (setup wizard) |
 | `esc` | Go back |
 | `q` | Quit |
-
-## Project Structure
-
-```
-pythro/
-├── main.go              # TUI application (Bubble Tea)
-├── scripts/             # Drop .py files here
-│   ├── generate_report.py
-│   ├── data_cleanup.py
-│   └── train_model.py
-├── logs/                # Per-run log files (auto-created)
-├── output/              # Script output files
-├── venv/                # Python virtual environment
-├── setup.sh             # Creates venv with data science libs
-├── Makefile             # build / setup / run / clean
-├── runner_audit.log     # Global audit log
-└── .github/workflows/
-    └── test.yml         # CI for Windows, macOS, Linux
-```
 
 ## Adding Scripts
 
@@ -78,31 +107,53 @@ import sys
 # ... your code here
 ```
 
-Supported description formats:
+### Pre-flight Path Detection
+
+Before running, pythro scans your script for file paths using regex patterns:
+
+- `open("path")` / `open('path')`
+- `pd.read_csv("path")`, `to_csv("path")`, etc.
+- Hardcoded paths with known extensions (`.csv`, `.fasta`, `.bam`, `.vcf`, etc.)
+- `argparse` file arguments
+
+Detected paths are classified as **input** or **output** and shown for confirmation. Output paths are redirected to `output/<script_name>/`.
+
+### Using the Output Directory
+
+In your scripts, use the injected environment variable:
 
 ```python
-"""Single line description"""
+import os
 
-'''
-Multi line
-description
-'''
+output_dir = os.environ.get("PYTHRO_OUTPUT_DIR", "./output")
+os.makedirs(output_dir, exist_ok=True)
 
-# Single comment line description
+# Save outputs here
+df.to_csv(os.path.join(output_dir, "results.csv"))
+plt.savefig(os.path.join(output_dir, "plot.png"))
 ```
 
-## Configuration
+## Project Structure
 
-Edit the `Config` struct in `main.go`:
-
-```go
-cfg := Config{
-    ScriptDir:      filepath.Join(selfDir, "scripts"),
-    VenvPy:         venvPython(selfDir),
-    LogFile:        filepath.Join(selfDir, "runner_audit.log"),
-    RunLogDir:      filepath.Join(selfDir, "logs"),
-    MaxExecMinutes: 10,  // timeout per script
-}
+```
+pythro/
+├── main.go              # TUI application (Bubble Tea)
+├── .pythro.yaml         # Configuration (auto-created on first run)
+├── scripts/             # Drop .py files here
+│   ├── generate_report.py
+│   ├── data_cleanup.py
+│   └── train_model.py
+├── logs/                # Per-run log files (auto-created)
+├── output/              # Script output (auto-created per script)
+│   ├── generate_report/
+│   ├── data_cleanup/
+│   └── train_model/
+├── venv/                # Python virtual environment
+├── setup.sh             # Creates venv with data science libs
+├── Makefile             # build / setup / run / clean
+├── runner_audit.log     # Global audit log
+└── .github/workflows/
+    └── test.yml         # CI for Windows, macOS, Linux
 ```
 
 ## Virtual Testing with GitHub Actions
@@ -118,15 +169,6 @@ Every push triggers CI on Windows, macOS, and Linux. The workflow:
 
 Go to the repo's **Actions** tab → **CI** → **Run workflow** to trigger a manual test on all three platforms.
 
-### What the CI Validates
-
-| Check | Windows | macOS | Linux |
-|-------|---------|-------|-------|
-| Go build | `runner.exe` | `ds-runner` | `ds-runner` |
-| Venv creation | `venv\Scripts\python.exe` | `venv/bin/python` | `venv/bin/python` |
-| App launch | 3s timeout | 3s timeout | 5s timeout |
-| Audit log | `runner_audit.log` exists | same | same |
-
 ### Testing on a Real Windows Machine (Free)
 
 Use [TestMu AI](https://testmu.ai) for a free browser-based Windows VM:
@@ -135,10 +177,6 @@ Use [TestMu AI](https://testmu.ai) for a free browser-based Windows VM:
 2. Launch a Windows 10/11 VM
 3. Open PowerShell, pull the repo
 4. `go build -o runner.exe . && .\runner.exe`
-
-## Extending pythro
-
-See [DEVELOPER.md](DEVELOPER.md) for the full developer guide.
 
 ## License
 

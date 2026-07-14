@@ -14,18 +14,20 @@ User Input → Update() → State Change → View() → Rendered Output
 
 ### View Modes
 
-The app has 6 states managed by `viewMode`:
+The app has 8 states managed by `viewMode`:
 
 ```go
 type viewMode int
 
 const (
-    modeIntro    // Splash screen
-    modeScripts  // Script list (main menu)
-    modeRunning  // Script executing
-    modeOutput   // Showing results
-    modeExplore  // Browsing past runs
-    modePastRun  // Viewing a specific past run log
+    modeIntro      // Splash screen
+    modeSetup      // First-run setup wizard
+    modeScripts    // Script list (main menu)
+    modeRunning    // Script executing
+    modeOutput     // Showing results
+    modeExplore    // Browsing past runs
+    modePastRun    // Viewing a specific past run log
+    modePreflight  // Confirming detected file paths before run
 )
 ```
 
@@ -33,21 +35,25 @@ Transitions:
 
 ```
 modeIntro → [any key] → modeScripts
-modeScripts → [enter] → modeRunning → modeOutput
+modeSetup → [enter] through steps 0-3 → modeScripts
+modeScripts → [enter] → modePreflight (if paths detected) → modeRunning → modeOutput
+modeScripts → [enter] → modeRunning (if no paths) → modeOutput
 modeScripts → [e] → modeExplore → [enter] → modePastRun
 modeOutput → [esc] → modeScripts
 modePastRun → [esc] → modeExplore
-modeExplore → [esc] → modeScripts
+modePreflight → [enter] → modeRunning
+modePreflight → [esc] → modeScripts
 ```
 
 ### Key Files
 
 | File | Purpose |
 |------|---------|
-| `main.go` | Everything — model, update, view, config, script execution |
+| `main.go` | Everything — model, update, view, config, scanner, execution |
+| `.pythro.yaml` | Persistent config (auto-created on first run) |
 | `scripts/` | Python scripts discovered at runtime |
 | `logs/` | Per-run log files (`<script>_<timestamp>.log`) |
-| `output/` | Files created by Python scripts |
+| `output/` | Per-script output directories (auto-created) |
 | `setup.sh` | Creates venv with pip packages |
 
 ## Making Changes
@@ -80,7 +86,7 @@ case modeNewThing:
     return sb.String()
 ```
 
-### 2. Adding Script Arguments / Parameters
+### 2. Adding Script Parameters / Arguments
 
 Add an `args` field to the model and a parameter input screen. Use `bubbles/textinput` for user input:
 
@@ -116,7 +122,7 @@ var myStyle = lipgloss.NewStyle().
     Padding(0, 1)
 ```
 
-### 4. Adding a New Python Package to the Venv
+### 4. Adding Python Packages to the Venv
 
 Edit `setup.sh`:
 
@@ -125,22 +131,62 @@ Edit `setup.sh`:
     numpy \
     pandas \
     scikit-learn \
-    matplotlib \
-    scipy \
     biopython \       # ← add here
     pysam \           # ← and here
     --quiet
 ```
 
-Or for project-specific deps, create `requirements.txt`:
+Or update `.pythro.yaml`:
 
-```bash
-echo "biopython>=1.80" >> requirements.txt
-echo "pysam>=0.21" >> requirements.txt
-"$VENV_DIR/bin/pip" install -r requirements.txt
+```yaml
+packages:
+  - numpy
+  - pandas
+  - biopython
+  - pysam
 ```
 
-### 5. Modifying the ASCII Art Logo
+### 5. Modifying the Script Path Scanner
+
+The scanner uses regex patterns defined in `pathPatterns`:
+
+```go
+var pathPatterns = []*regexp.Regexp{
+    regexp.MustCompile(`open\(\s*["']([^"']+)["']`),
+    regexp.MustCompile(`(?:read_csv|read_excel)\(\s*["']([^"']+)["']`),
+    // ... add more patterns
+}
+```
+
+Classification logic in `classifyPath()`:
+
+```go
+func classifyPath(p string) string {
+    ext := strings.ToLower(filepath.Ext(p))
+    if outputExtensions[ext] {
+        return "output"
+    }
+    if inputExtensions[ext] {
+        return "input"
+    }
+    // ... heuristic keywords
+}
+```
+
+### 6. Adding Output Directory Support to Scripts
+
+Use the injected `PYTHRO_OUTPUT_DIR` env var in Python scripts:
+
+```python
+import os
+
+output_dir = os.environ.get("PYTHRO_OUTPUT_DIR", "./output")
+os.makedirs(output_dir, exist_ok=True)
+
+df.to_csv(os.path.join(output_dir, "results.csv"))
+```
+
+### 7. Modifying the ASCII Art Logo
 
 The logo is defined as string constants:
 
@@ -153,20 +199,6 @@ var logo = `
 
 Use any block/braille character generator (e.g., [patorjk.com](https://patorjk.com/software/taag/)) and paste the result.
 
-### 6. Changing the Color Scheme
-
-Update the color variables:
-
-```go
-var (
-    custard  = lipgloss.Color("#YOUR_PRIMARY")
-    cream    = lipgloss.Color("#YOUR_TEXT")
-    pieCrust = lipgloss.Color("#YOUR_BORDER")
-    dim      = lipgloss.Color("#YOUR_DIM_TEXT")
-    dark     = lipgloss.Color("#YOUR_BACKGROUND")
-)
-```
-
 ## Testing
 
 ### Local Testing
@@ -175,13 +207,32 @@ var (
 # Build
 go build -o ds-runner .
 
-# Run (requires TTY — run in your terminal, not via a tool)
+# Run (requires TTY — run in your terminal)
 ./ds-runner
 
-# Run with a test script
+# Test with a sample script
 echo 'print("hello from pythro!")' > scripts/test.py
 ./ds-runner
-# Select test.py, verify output appears
+# Select test.py, verify pre-flight shows "no paths detected", run it
+```
+
+### Testing Pre-flight Detection
+
+Create a script with file paths:
+
+```python
+#!/usr/bin/env python3
+"""Test script with detected paths."""
+import pandas as pd
+
+df = pd.read_csv("data/samples.csv")
+df.to_csv("output/results.csv")
+```
+
+Run pythro, select this script. The pre-flight screen should show:
+```
+→ input   data/samples.csv
+← output  output/results.csv
 ```
 
 ### Cross-Compilation
@@ -231,24 +282,6 @@ Each job:
 3. Click **Run workflow** → select `main` branch → **Run workflow**
 4. Watch the logs in real time
 
-### Testing on a Real Windows Machine
-
-Use a free cloud VM to test the Windows build interactively:
-
-**Option A: TestMu AI (free tier)**
-1. Sign up at testmu.ai
-2. Launch a Windows 10/11 VM in your browser
-3. Open PowerShell, install Go + Python
-4. Clone the repo, `go build -o runner.exe .`, run it
-
-**Option B: GitHub Codespaces**
-1. Create a codespace from the repo
-2. It runs Linux, but you can cross-compile for Windows:
-   ```bash
-   GOOS=windows GOARCH=amd64 go build -o runner.exe .
-   ```
-3. Download `runner.exe` and run it on any Windows machine
-
 ## Security Model
 
 pythro runs Python scripts inside a sandboxed environment with these guardrails:
@@ -259,7 +292,9 @@ pythro runs Python scripts inside a sandboxed environment with these guardrails:
 | **Path traversal** | `filepath.Clean` + prefix check blocks `../../etc/passwd` |
 | **Timeout** | `context.WithTimeout` kills scripts after `MaxExecMinutes` |
 | **Permission check** | Verifies binary is executable (`mode & 0111`) on startup |
-| **Directory auto-create** | `os.MkdirAll` ensures `scripts/` and `logs/` exist |
+| **Directory auto-create** | `os.MkdirAll` ensures `scripts/`, `logs/`, `output/` exist |
+| **Output isolation** | Per-script output dirs prevent file conflicts |
+| **Env var injection** | `PYTHRO_OUTPUT_DIR` and `PYTHRO_SCRIPT_DIR` passed to script |
 | **Audit trail** | Every execution logged with timestamp, script, status |
 
 ## Debugging
@@ -272,6 +307,9 @@ ls -la venv/bin/python
 
 # Check if scripts exist
 ls scripts/*.py
+
+# Check config
+cat .pythro.yaml
 
 # Run with verbose logging
 tail -f runner_audit.log
@@ -287,6 +325,18 @@ cat logs/<script>_<timestamp>.log
 ```
 
 Or from the TUI: press `e` to explore past runs, select the failed run.
+
+### Pre-flight not detecting paths
+
+The scanner uses regex, not AST parsing. It catches:
+- `open("file.csv")` ✓
+- `pd.read_csv("file.fasta")` ✓
+- `df.to_csv("output/results.csv")` ✓
+
+It misses:
+- Dynamic paths from variables ✓ (partially — via sys.argv)
+- Paths built with `os.path.join()` ✓ (partially)
+- Paths from command-line args ✓ (via argparse pattern)
 
 ### Build fails
 
