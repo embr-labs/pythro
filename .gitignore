@@ -1,19 +1,2 @@
-# Binaries
-ds-runner
-ds-runner-linux
-runner.exe
-
-# Python venv
-venv/
-
-# Logs
-runner_audit.log
-logs/
-
-# Script output
-output/
-
-# IDE
-.idea/
-.vscode/
-*.swp
+# Created by venv; see https://docs.python.org/3/library/venv.html
+*

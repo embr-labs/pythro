@@ -377,19 +377,17 @@ func checkPython() (string, error) {
 	return "", fmt.Errorf("python not found in PATH")
 }
 
-func createVenv(pythonCmd, venvDir string) error {
+func createVenv(pythonCmd, venvDir string) (string, error) {
 	cmd := exec.Command(pythonCmd, "-m", "venv", venvDir)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	return cmd.Run()
+	out, err := cmd.CombinedOutput()
+	return string(out), err
 }
 
-func installPackages(pipPath string, packages []string) error {
+func installPackages(pipPath string, packages []string) (string, error) {
 	args := append([]string{"install", "--upgrade", "pip"}, packages...)
 	cmd := exec.Command(pipPath, args...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	return cmd.Run()
+	out, err := cmd.CombinedOutput()
+	return string(out), err
 }
 
 func pipPath(venvDir string) string {
@@ -399,33 +397,49 @@ func pipPath(venvDir string) string {
 	return filepath.Join(venvDir, "bin", "pip")
 }
 
+func checkVenvHealth(pythonPath string) (string, error) {
+	cmd := exec.Command(pythonPath, "-c", "import sys; print(sys.version)")
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+func listInstalledPackages(pythonPath string) (string, error) {
+	cmd := exec.Command(pythonPath, "-m", "pip", "list", "--format=columns")
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
 // ─── Model ─────────────────────────────────────────────────────────────
 
 type model struct {
-	cfg         Config
-	scripts     []scriptInfo
-	pastRuns    []pastRun
-	cursor      int
-	chosen      string
-	output      string
-	logFile     string
-	err         error
-	spinner     spinner.Model
-	viewport    viewport.Model
-	quitting    bool
-	width       int
-	height      int
-	ready       bool
-	view        viewMode
-	prevView    viewMode
-	detected    []detectedPath
-	setupStep   int
-	setupPython string
-	setupVenv   string
-	setupPkgs   string
-	setupErr    string
-	inputs      []textinput.Model
-	focusIdx    int
+	cfg          Config
+	scripts      []scriptInfo
+	pastRuns     []pastRun
+	cursor       int
+	chosen       string
+	output       string
+	logFile      string
+	err          error
+	spinner      spinner.Model
+	viewport     viewport.Model
+	quitting     bool
+	width        int
+	height       int
+	ready        bool
+	view         viewMode
+	prevView     viewMode
+	detected     []detectedPath
+	setupStep    int
+	setupPython  string
+	setupVenv    string
+	setupPkgs    string
+	setupErr     string
+	setupOutput  string
+	inputs       []textinput.Model
+	focusIdx     int
+	healthPython string
+	healthPkgs   string
+	healthErr    string
 }
 
 type scriptResult struct {
@@ -572,6 +586,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 					if len(m.detected) > 0 {
 						m.view = modePreflight
+						return m, runHealthCheck(m.cfg)
 					} else {
 						m.view = modeRunning
 						return m, runPythonScript(m.cfg, m.chosen, nil)
@@ -580,7 +595,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 			case modePreflight:
 				m.view = modeRunning
-				return m, runPythonScript(m.cfg, m.chosen, m.detected)
+				return m, tea.Batch(runPythonScript(m.cfg, m.chosen, m.detected), runHealthCheck(m.cfg))
 
 			case modeExplore:
 				if len(m.pastRuns) > 0 && m.cursor < len(m.pastRuns) {
@@ -722,6 +737,19 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	// Setup output
+	if result, ok := msg.(setupOutputMsg); ok {
+		m.setupOutput = result.output
+		if result.err != nil {
+			m.setupErr = result.err.Error()
+			m.setupStep = 0
+		} else {
+			m.setupStep = 3
+			m.cfg.VenvPy = venvPython(".")
+		}
+		return m, nil
+	}
+
 	// Script result
 	if result, ok := msg.(scriptResult); ok {
 		m.view = modeOutput
@@ -732,6 +760,17 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.ready {
 			m.viewport.SetContent(m.renderOutput())
 			m.viewport.GotoTop()
+		}
+		return m, nil
+	}
+
+	// Health check result
+	if hc, ok := msg.(healthCheckResult); ok {
+		if hc.err != nil {
+			m.healthErr = hc.err.Error()
+		} else {
+			m.healthPython = hc.python
+			m.healthPkgs = hc.packages
 		}
 		return m, nil
 	}
@@ -780,22 +819,49 @@ func (m model) handleSetupEnter(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+type setupOutputMsg struct {
+	output string
+	err    error
+}
+
+type healthCheckResult struct {
+	python   string
+	packages string
+	err      error
+}
+
+func runHealthCheck(cfg Config) tea.Cmd {
+	return func() tea.Msg {
+		python, err := checkVenvHealth(cfg.VenvPy)
+		if err != nil {
+			return healthCheckResult{err: err}
+		}
+		pkgs, _ := listInstalledPackages(cfg.VenvPy)
+		return healthCheckResult{python: python, packages: pkgs}
+	}
+}
+
 func (m model) doSetup() tea.Cmd {
 	return func() tea.Msg {
 		venvDir := "."
 		pythonCmd := "python3"
+		var output string
 
 		// Create venv
-		if err := createVenv(pythonCmd, venvDir); err != nil {
-			return scriptResult{err: fmt.Errorf("venv creation failed: %w", err)}
+		out, err := createVenv(pythonCmd, venvDir)
+		output += out
+		if err != nil {
+			return setupOutputMsg{output: output, err: fmt.Errorf("venv creation failed: %w", err)}
 		}
 
 		// Install packages
-		if err := installPackages(pipPath(venvDir), m.cfg.Packages); err != nil {
-			return scriptResult{err: fmt.Errorf("package install failed: %w", err)}
+		out, err = installPackages(pipPath(venvDir), m.cfg.Packages)
+		output += out
+		if err != nil {
+			return setupOutputMsg{output: output, err: fmt.Errorf("package install failed: %w", err)}
 		}
 
-		return setupDoneMsg{}
+		return setupOutputMsg{output: output}
 	}
 }
 
@@ -824,6 +890,7 @@ func runPythonScript(cfg Config, script string, detected []detectedPath) tea.Cmd
 		fmt.Fprintf(logFile, "script:  %s\n", script)
 		fmt.Fprintf(logFile, "env:     %s\n", cfg.VenvPy)
 		fmt.Fprintf(logFile, "started: %s\n", time.Now().Format(time.RFC3339))
+		fmt.Fprintf(logFile, "packages: %s\n", strings.Join(cfg.Packages, ", "))
 		fmt.Fprintf(logFile, "%s\n\n", strings.Repeat("─", 50))
 
 		log.Printf("EXEC: %s via %s", scriptPath, cfg.VenvPy)
@@ -967,12 +1034,27 @@ func (m model) View() string {
 			sb.WriteString("  " + m.inputs[1].View() + "\n\n")
 			sb.WriteString("  " + hintStyle.Render("[tab: switch field]  [enter: install]") + "\n")
 
-		case 2: // Installing
-			sb.WriteString("  step 3: installing packages\n\n")
+	case 2: // Installing
+		sb.WriteString("  step 3: installing packages\n\n")
+		if m.setupOutput != "" {
+			sb.WriteString("  ┌─── install output ───────────────────────────┐\n")
+			lines := strings.Split(m.setupOutput, "\n")
+			for _, line := range lines {
+				if line == "" {
+					continue
+				}
+				if len(line) > 44 {
+					line = line[:41] + "..."
+				}
+				sb.WriteString(fmt.Sprintf("  │ %s\n", normalStyle.Render(line)))
+			}
+			sb.WriteString("  └─────────────────────────────────────────────┘\n\n")
+		} else {
 			sb.WriteString(fmt.Sprintf("  %s creating virtual environment...\n", m.spinner.View()))
 			sb.WriteString(fmt.Sprintf("  %s installing %s\n", m.spinner.View(), normalStyle.Render(strings.Join(m.cfg.Packages, ", "))))
 			sb.WriteString("\n  " + hintStyle.Render("this may take a minute...") + "\n")
-			return sb.String()
+		}
+		return sb.String()
 
 		case 3: // Done
 			sb.WriteString(fmt.Sprintf("  %s setup complete!\n\n", okStyle.Render("✓")))
@@ -996,6 +1078,22 @@ func (m model) View() string {
 		sb.WriteString(dimStyle.Render("pre-flight check") + "\n")
 		sb.WriteString(divider + "\n\n")
 		sb.WriteString(custardBold.Render(fmt.Sprintf("  %s", m.chosen)) + "\n\n")
+
+		sb.WriteString("  venv health:\n")
+		if m.healthErr != "" {
+			sb.WriteString(fmt.Sprintf("    %s %s\n", errorStyle.Render("✗"), m.healthErr))
+		} else if m.healthPython != "" {
+			sb.WriteString(fmt.Sprintf("    %s python: %s\n", okStyle.Render("✓"), normalStyle.Render(m.healthPython)))
+			if m.healthPkgs != "" {
+				pkgLines := strings.Split(m.healthPkgs, "\n")
+				if len(pkgLines) > 3 {
+					sb.WriteString(fmt.Sprintf("    %s packages: %s (+%d more)\n", okStyle.Render("✓"), normalStyle.Render(strings.Join(pkgLines[1:3], ", ")), len(pkgLines)-3))
+				} else if len(pkgLines) > 1 {
+					sb.WriteString(fmt.Sprintf("    %s packages: %s\n", okStyle.Render("✓"), normalStyle.Render(strings.Join(pkgLines[1:], ", "))))
+				}
+			}
+		}
+		sb.WriteString("\n")
 
 		sb.WriteString("  detected file references:\n\n")
 		for _, dp := range m.detected {
