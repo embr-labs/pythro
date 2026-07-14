@@ -8,6 +8,10 @@ venv/
 
 # Logs
 runner_audit.log
+logs/
+
+# Script output
+output/
 
 # IDE
 .idea/
