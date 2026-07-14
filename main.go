@@ -487,7 +487,12 @@ func main() {
 
 	f, err := os.OpenFile(cfg.LogFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 	if err == nil {
-		defer f.Close()
+		defer func() {
+			if err := f.Close(); err != nil {
+				fmt.Fprintf(os.Stderr, "failed to close log file %s: %v\n", cfg.LogFile, err)
+				log.Printf("failed to close log file %s: %v", cfg.LogFile, err)
+			}
+		}()
 		log.SetOutput(f)
 		log.Printf("--- pythro started at %s ---", time.Now().Format(time.RFC3339))
 	}
