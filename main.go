@@ -626,6 +626,28 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.cursor = 0
 			}
 
+		case "s":
+			if m.view == modeScripts {
+				m.view = modeSetup
+				m.setupStep = 0
+				ti := textinput.New()
+				ti.Placeholder = strings.Join(defaultConfig.Packages, " ")
+				ti.SetValue(strings.Join(m.cfg.Packages, " "))
+				ti.CharLimit = 200
+				ti.Width = 50
+				ti.Focus()
+
+				ti2 := textinput.New()
+				ti2.Placeholder = "./scripts"
+				ti2.SetValue(m.cfg.ScriptDir)
+				ti2.CharLimit = 200
+				ti2.Width = 50
+
+				m.inputs = []textinput.Model{ti, ti2}
+				m.focusIdx = 0
+				return m, textinput.Blink
+			}
+
 		case "i":
 			if m.view == modeScripts || m.view == modeIntro {
 				m.view = modeInfo
@@ -1077,6 +1099,7 @@ func (m model) View() string {
 		sb.WriteString(fmt.Sprintf("  %-22s %s\n", normalStyle.Render("[↑/↓]"), dimStyle.Render("navigate scripts")))
 		sb.WriteString(fmt.Sprintf("  %-22s %s\n", normalStyle.Render("[enter]"), dimStyle.Render("select / run / confirm")))
 		sb.WriteString(fmt.Sprintf("  %-22s %s\n", normalStyle.Render("[e]"), dimStyle.Render("browse past runs")))
+		sb.WriteString(fmt.Sprintf("  %-22s %s\n", normalStyle.Render("[s]"), dimStyle.Render("re-run setup wizard")))
 		sb.WriteString(fmt.Sprintf("  %-22s %s\n", normalStyle.Render("[i]"), dimStyle.Render("show / hide this screen")))
 		sb.WriteString(fmt.Sprintf("  %-22s %s\n", normalStyle.Render("[tab]"), dimStyle.Render("switch field (setup wizard)")))
 		sb.WriteString(fmt.Sprintf("  %-22s %s\n", normalStyle.Render("[esc]"), dimStyle.Render("go back")))
@@ -1108,7 +1131,7 @@ func (m model) View() string {
 				sb.WriteString(fmt.Sprintf("    %s\n", descStyle.Render(s.description)))
 			}
 		}
-		sb.WriteString("\n" + hintStyle.Render("[↑/↓: navigate]  [enter: run]  [e: past runs]  [i: info]  [q: quit]") + "\n")
+		sb.WriteString("\n" + hintStyle.Render("[↑/↓: navigate]  [enter: run]  [e: past runs]  [s: setup]  [i: info]  [q: quit]") + "\n")
 		return sb.String()
 	}
 
