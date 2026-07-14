@@ -18,7 +18,8 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// Config holds customizable path guardrails
+// ─── Config ────────────────────────────────────────────────────────────
+
 type Config struct {
 	ScriptDir      string
 	VenvPy         string
@@ -26,7 +27,62 @@ type Config struct {
 	MaxExecMinutes int
 }
 
-// model holds the TUI state
+// ─── Colors ────────────────────────────────────────────────────────────
+
+var (
+	green  = lipgloss.Color("#33E666")
+	purple = lipgloss.Color("#9933FF")
+	white  = lipgloss.Color("#FAFAFA")
+	dim    = lipgloss.Color("#666666")
+	dark   = lipgloss.Color("#1A1A2E")
+	errRed = lipgloss.Color("#FF4444")
+)
+
+// ─── Styles ────────────────────────────────────────────────────────────
+
+var (
+	brandStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(white).
+			Background(purple).
+			Padding(0, 1)
+
+	greenBold = lipgloss.NewStyle().
+			Foreground(green).
+			Bold(true)
+
+	purpleBold = lipgloss.NewStyle().
+			Foreground(purple).
+			Bold(true)
+
+	selectedStyle = lipgloss.NewStyle().
+			Foreground(green).
+			Bold(true)
+
+	normalStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#A0A0A0"))
+
+	errorStyle = lipgloss.NewStyle().
+			Foreground(errRed).
+			Bold(true)
+
+	successStyle = lipgloss.NewStyle().
+			Foreground(green)
+
+	dimStyle = lipgloss.NewStyle().
+			Foreground(dim).
+			Italic(true)
+
+	hintStyle = lipgloss.NewStyle().
+			Foreground(dim)
+
+	divider = lipgloss.NewStyle().
+		Foreground(purple).
+		Render(strings.Repeat("─", 60))
+)
+
+// ─── Model ─────────────────────────────────────────────────────────────
+
 type model struct {
 	cfg       Config
 	scripts   []string
@@ -41,48 +97,31 @@ type model struct {
 	width     int
 	height    int
 	ready     bool
+	showIntro bool
 }
 
-// scriptResult wraps execution output
 type scriptResult struct {
 	output string
 	err    error
 }
 
-// Styles
-var (
-	titleStyle = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("#FAFAFA")).
-			Background(lipgloss.Color("#7D56F4")).
-			Padding(0, 1)
+// ─── Branding ──────────────────────────────────────────────────────────
 
-	headerStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#7D56F4")).
-			Bold(true)
-
-	selectedStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FFA500")).
-			Bold(true)
-
-	normalStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#A0A0A0"))
-
-	errorStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FF4444")).
-			Bold(true)
-
-	successStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#00FF88"))
-
-	hintStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#666666")).
-			Italic(true)
-
-	divider = lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#444444")).
-		Render(strings.Repeat("─", 60))
+const (
+	brandName    = "PYTHRO"
+	brandTagline = "python runner for biologists"
+	version      = "v0.1"
 )
+
+var logo = `
+  ██████╗ ██╗   ██╗████████╗███████╗██████╗ ███╗   ███╗
+  ██╔══██╗╚██╗ ██╔╝╚══██╔══╝██╔════╝██╔══██╗████╗ ████║
+  ██████╔╝ ╚████╔╝    ██║   █████╗  ██████╔╝██╔████╔██║
+  ██╔═══╝   ╚██╔╝     ██║   ██╔══╝  ██╔══██╗██║╚██╔╝██║
+  ██║        ██║      ██║   ███████╗██║  ██║██║ ╚═╝ ██║
+  ╚═╝        ╚═╝      ╚═╝   ╚══════╝╚═╝  ╚═╝╚═╝     ╚═╝`
+
+// ─── Venv helper ───────────────────────────────────────────────────────
 
 func venvPython(baseDir string) string {
 	if runtime.GOOS == "windows" {
@@ -90,6 +129,8 @@ func venvPython(baseDir string) string {
 	}
 	return filepath.Join(baseDir, "venv", "bin", "python")
 }
+
+// ─── Main ──────────────────────────────────────────────────────────────
 
 func main() {
 	selfPath, _ := os.Executable()
@@ -114,7 +155,7 @@ func main() {
 	}
 	defer f.Close()
 	log.SetOutput(f)
-	log.Printf("--- Runner started at %s ---", time.Now().Format(time.RFC3339))
+	log.Printf("--- %s started at %s ---", brandName, time.Now().Format(time.RFC3339))
 
 	scripts, err := scanScripts(cfg.ScriptDir)
 	if err != nil {
@@ -129,12 +170,13 @@ func main() {
 
 	s := spinner.New()
 	s.Spinner = spinner.Dot
-	s.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("#7D56F4"))
+	s.Style = lipgloss.NewStyle().Foreground(green)
 
 	m := model{
-		cfg:     cfg,
-		scripts: scripts,
-		spinner: s,
+		cfg:       cfg,
+		scripts:   scripts,
+		spinner:   s,
+		showIntro: true,
 	}
 
 	p := tea.NewProgram(m, tea.WithAltScreen())
@@ -143,6 +185,8 @@ func main() {
 		os.Exit(1)
 	}
 }
+
+// ─── Environment checks ───────────────────────────────────────────────
 
 func verifyEnvironment(cfg Config) error {
 	if err := os.MkdirAll(cfg.ScriptDir, 0755); err != nil {
@@ -175,6 +219,8 @@ func scanScripts(dir string) ([]string, error) {
 	}
 	return scripts, nil
 }
+
+// ─── Script execution ─────────────────────────────────────────────────
 
 func runPythonScript(cfg Config, script string) tea.Cmd {
 	return func() tea.Msg {
@@ -230,6 +276,8 @@ func runPythonScript(cfg Config, script string) tea.Cmd {
 	}
 }
 
+// ─── TUI ───────────────────────────────────────────────────────────────
+
 func (m model) Init() tea.Cmd {
 	return tea.Batch(m.spinner.Tick)
 }
@@ -241,17 +289,29 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 
 		if !m.ready {
-			m.viewport = viewport.New(msg.Width, msg.Height-4)
+			m.viewport = viewport.New(msg.Width, msg.Height-6)
 			m.viewport.YPosition = 0
 			m.ready = true
 		} else {
 			m.viewport.Width = msg.Width
-			m.viewport.Height = msg.Height - 4
+			m.viewport.Height = msg.Height - 6
 		}
 
 		return m, nil
 
 	case tea.KeyMsg:
+		// Dismiss intro with any key
+		if m.showIntro {
+			switch msg.String() {
+			case "ctrl+c":
+				m.quitting = true
+				return m, tea.Quit
+			default:
+				m.showIntro = false
+			}
+			return m, nil
+		}
+
 		switch msg.String() {
 		case "ctrl+c", "q":
 			if !m.running {
@@ -317,6 +377,8 @@ func (m model) renderOutput() string {
 	return sb.String()
 }
 
+// ─── View ──────────────────────────────────────────────────────────────
+
 func (m model) View() string {
 	if m.quitting {
 		return "\n"
@@ -324,20 +386,44 @@ func (m model) View() string {
 
 	var sb strings.Builder
 
-	sb.WriteString(titleStyle.Render(" DATA SCIENCE SCRIPT RUNNER ") + "\n")
-	sb.WriteString(fmt.Sprintf("  env: %s\n", normalStyle.Render(m.cfg.VenvPy)))
+	// Intro / splash screen
+	if m.showIntro {
+		sb.WriteString("\n")
+		sb.WriteString(greenBold.Render(logo) + "\n\n")
+
+		brandLine := lipgloss.NewStyle().
+			Bold(true).
+			Foreground(purple).
+			Render(brandName)
+
+		sb.WriteString(fmt.Sprintf("  %s  %s\n\n", brandLine, dimStyle.Render(version)))
+		sb.WriteString(fmt.Sprintf("  %s\n\n", dimStyle.Render(brandTagline)))
+		sb.WriteString(divider + "\n\n")
+		sb.WriteString(fmt.Sprintf("  env:     %s\n", normalStyle.Render(m.cfg.VenvPy)))
+		sb.WriteString(fmt.Sprintf("  scripts: %s\n", normalStyle.Render(fmt.Sprintf("%d found", len(m.scripts)))))
+		sb.WriteString(fmt.Sprintf("  log:     %s\n", normalStyle.Render(m.cfg.LogFile)))
+		sb.WriteString("\n" + hintStyle.Render("  press any key to continue") + "\n")
+		return sb.String()
+	}
+
+	// Header
+	sb.WriteString(brandStyle.Render(fmt.Sprintf(" %s ", brandName)) + " ")
+	sb.WriteString(dimStyle.Render(brandTagline) + "\n")
 	sb.WriteString(divider + "\n\n")
 
+	// Running state
 	if m.running {
 		sb.WriteString(fmt.Sprintf("  %s Running %s ...\n",
 			m.spinner.View(),
 			selectedStyle.Render(m.chosen)))
-		sb.WriteString("\n" + hintStyle.Render("  Press 'q' to force quit") + "\n")
+		sb.WriteString("\n" + dimStyle.Render("  Press 'q' to force quit") + "\n")
 		return sb.String()
 	}
 
+	// Output state
 	if m.output != "" || m.err != nil {
-		sb.WriteString(headerStyle.Render(fmt.Sprintf("Result: %s", m.chosen)) + "\n\n")
+		header := greenBold.Render(fmt.Sprintf("Result: %s", m.chosen))
+		sb.WriteString(header + "\n\n")
 
 		if m.ready {
 			m.viewport.SetContent(m.renderOutput())
@@ -350,14 +436,15 @@ func (m model) View() string {
 		return sb.String()
 	}
 
-	sb.WriteString(headerStyle.Render("Select a script:") + "\n\n")
+	// Script list
+	sb.WriteString(greenBold.Render("Choose a script:") + "\n\n")
 
 	for i, script := range m.scripts {
 		prefix := "  "
 		style := normalStyle
 
 		if m.cursor == i {
-			prefix = "▸ "
+			prefix = greenBold.Render("▸ ")
 			style = selectedStyle
 		}
 
