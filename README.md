@@ -1,8 +1,10 @@
 # pythro
 
-A terminal-based Python script runner built for biologists who aren't data scientists. Pick a script, press enter, get results. No CLI flags, no environment setup, no friction.
+A terminal-based Python script runner written for people who want a basic UI for running scripts. Pick a script, press enter, get results. No CLI flags, no environment setup, no friction.
 
 Built with [Bubble Tea](https://github.com/charmbracelet/bubbletea) — compiles to a single binary with zero dependencies.
+
+> Written entirely by [Kimi 2.7](https://kimi.com) and [GLM-5.2](https://z.ai).
 
 ## Installation
 
@@ -40,10 +42,11 @@ go build -o ds-runner .
 On first launch, pythro detects no virtual environment and opens a **setup wizard**:
 
 1. **Python check** — verifies python3 is available and shows version
-2. **Configure** — confirm packages to install and script directory
-3. **Install** — creates venv, installs packages, saves config to `.pythro.yaml`
+2. **Select packages** — checkbox list of common packages (numpy, pandas, scikit-learn, etc.)
+3. **Script directory** — confirm where to find your `.py` files
+4. **Install** — creates venv, installs selected packages, saves config to `.pythro.yaml`
 
-After setup, you're taken directly to the script browser.
+Press `esc` at any step to return to the script menu. Press `s` from the menu to re-run the wizard later.
 
 ### Config File
 
@@ -92,6 +95,8 @@ pythro scans a `scripts/` directory for `.py` files and presents them in a clean
 | `↓` / `j` | Navigate down |
 | `enter` | Select / run / confirm |
 | `e` | Explore past runs |
+| `s` | Re-run setup wizard |
+| `i` | Show info / shortcuts |
 | `tab` | Switch field (setup wizard) |
 | `esc` | Go back |
 | `q` | Quit |
