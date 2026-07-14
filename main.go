@@ -99,17 +99,9 @@ var (
 
 // ─── ASCII Art ─────────────────────────────────────────────────────────
 
-var logo = `▄▄▄ ▄▄ ▄▄▄ ▄▄  ▄▄ ▄▄▄
-█▀▀ █  █▀▀ █▄▄ █▄█  █
-▀   ▀  ▀▀▀ ▀▀▀ ▀ ▀  ▀`
-
-var pieIcon = `
-    .-""""-.
-   /  cream \
-  |  .-"""-. |
-  | | ▄▀▄ | |
-   \ '.___.' /
-    '-----'`
+var logo = `▄█▀ ▄▄  ▄▄ ▄█▀ ▄█▀ ▄█▀
+█▀  █▀▀ █▀▄ █ █ ▀▄▀ █▀▄
+▀    ▀   ▀  ▀▀▀  ▀   ▀`
 
 // ─── View modes ────────────────────────────────────────────────────────
 
@@ -914,8 +906,7 @@ func (m model) View() string {
 	// ── Splash ──
 	case modeIntro:
 		sb.WriteString("\n")
-		sb.WriteString(custardBold.Render(logo) + "\n")
-		sb.WriteString(goldenBold.Render(pieIcon) + "\n\n")
+		sb.WriteString(custardBold.Render(logo) + "\n\n")
 		sb.WriteString(fmt.Sprintf("  %s  %s\n\n", brandTag(), dimStyle.Render("v0.1")))
 		sb.WriteString(fmt.Sprintf("  %s\n\n", dimStyle.Render("python runner for biologists")))
 		sb.WriteString(divider + "\n\n")
